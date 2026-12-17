@@ -3,6 +3,7 @@ import {
   generateGeminiImage,
   imageErrorResponse,
   ImageRequestError,
+  readJsonBody,
   requireGeminiKey,
   resolveImageSettings,
   enhanceImagePrompt,
@@ -10,7 +11,7 @@ import {
 
 export async function POST(request: NextRequest) {
   try {
-    const { prompt, model, quality, aspectRatio } = await request.json();
+    const { prompt, model, quality, aspectRatio } = await readJsonBody(request);
     if (typeof prompt !== "string" || !prompt.trim()) throw new ImageRequestError("Missing prompt");
 
     const apiKey = requireGeminiKey();

@@ -71,7 +71,7 @@ export function useGenerationManager({
   }, []);
 
   // Resize image to reduce size (for sketch images)
-  const resizeImage = useCallback(async (dataUrl: string, maxDimension: number): Promise<string> => {
+  const resizeImage = useCallback(async (dataUrl: string, maxDimension: number, quality = 0.8): Promise<string> => {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
@@ -102,8 +102,8 @@ export function useGenerationManager({
 
         ctx.drawImage(img, 0, 0, width, height);
 
-        // Convert to JPEG with quality 0.8 to reduce size
-        const resizedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
+        // Convert to JPEG to reduce size
+        const resizedDataUrl = canvas.toDataURL('image/jpeg', quality);
         resolve(resizedDataUrl);
       };
       img.onerror = reject;
@@ -112,7 +112,7 @@ export function useGenerationManager({
   }, []);
 
   // Generate image using the API
-  const generateImage = useCallback(async (model?: string, quality?: string, aspectRatio?: string): Promise<string | null> => {
+  const generateImage = useCallback(async (quality?: string, aspectRatio?: string): Promise<string | null> => {
     try {
       const sketchBlob = await exportCanvasToSketch();
       if (!sketchBlob) {
@@ -132,10 +132,11 @@ export function useGenerationManager({
       let sketchDataUrl = await blobToDataURL(sketchBlob);
       sketchDataUrl = await resizeImage(sketchDataUrl, 1024);
 
-      const resizedEnvironmentUrl = await resizeImage(environmentImage.highResDataUrl, 2048);
+      // Photos keep more JPEG quality than the sketch: label text and fine detail matter.
+      const resizedEnvironmentUrl = await resizeImage(environmentImage.highResDataUrl, 2048, 0.92);
 
       const resizedProductUrls = await Promise.all(
-        productImages.map(product => resizeImage(product.highResDataUrl, 2048))
+        productImages.map(product => resizeImage(product.highResDataUrl, 2048, 0.92))
       );
 
       const payload = {
@@ -144,7 +145,6 @@ export function useGenerationManager({
         productImages: resizedProductUrls,
         prompt: "Composite the product(s) into the environment scene, matching lighting, perspective, and shadows. Make it look photorealistic.",
         isFirstIteration: true,
-        model,
         quality,
         aspectRatio,
       };

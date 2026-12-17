@@ -1,17 +1,6 @@
-import { GoogleGenAI, Modality } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
-import {
-  DEFAULT_IMAGE_MODEL,
-  HARD_MASK_MODEL,
-  IMAGE_ASPECT_RATIOS,
-  imageModelFor,
-  type ImageModelId,
-} from "./imageModels";
-
-const legacyModelIds = new Map([
-  ["gemini-3.1-flash-image-preview", "gemini-3.1-flash-image"],
-  ["gemini-3-pro-image-preview", "gemini-3-pro-image"],
-]);
+import { IMAGE_ASPECT_RATIOS, IMAGE_MODEL, isImageSize, MASKED_EDIT_SIZE, type ImageSize } from "./imageModels";
 
 export class ImageRequestError extends Error {
   constructor(message: string, readonly status = 400) {
@@ -25,6 +14,23 @@ export function imageErrorResponse(error: unknown) {
   return NextResponse.json({ status: "error", message }, { status });
 }
 
+/**
+ * Parse a JSON request body. A body that does not parse is usually one Next.js cut off at
+ * its size limit (`proxyClientMaxBodySize` in next.config.ts), so say that instead of
+ * failing with a bare JSON syntax error.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function readJsonBody(request: Request): Promise<any> {
+  try {
+    return await request.json();
+  } catch {
+    throw new ImageRequestError(
+      "The request could not be read. The images may be too large to send; try a smaller image or fewer product images.",
+      413,
+    );
+  }
+}
+
 export function requireGeminiKey() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) throw new ImageRequestError("GEMINI_API_KEY not configured", 500);
@@ -32,8 +38,7 @@ export function requireGeminiKey() {
 }
 
 interface ImageSettings {
-  model: ImageModelId;
-  quality?: string;
+  quality?: ImageSize;
   aspectRatio?: string;
 }
 
@@ -42,20 +47,18 @@ export function resolveImageSettings(options: {
   quality?: string;
   aspectRatio?: string;
 }): ImageSettings {
-  const requestedModel = options.model || DEFAULT_IMAGE_MODEL;
-  const model = imageModelFor(legacyModelIds.get(requestedModel) ?? requestedModel);
-  if (!model) throw new ImageRequestError("Unsupported image model.");
-
-  if (options.quality && !model.sizes.some((size) => size === options.quality)) {
-    throw new ImageRequestError("This model does not support the requested image size.");
+  if (options.model && options.model !== IMAGE_MODEL) {
+    throw new ImageRequestError("Unsupported image model. This app only uses Nano Banana 3.");
+  }
+  if (options.quality && !isImageSize(options.quality)) {
+    throw new ImageRequestError("Unsupported image size.");
   }
   if (options.aspectRatio && !IMAGE_ASPECT_RATIOS.some((ratio) => ratio === options.aspectRatio)) {
     throw new ImageRequestError("Unsupported aspect ratio.");
   }
 
   return {
-    model: model.id,
-    quality: options.quality || undefined,
+    quality: isImageSize(options.quality) ? options.quality : undefined,
     aspectRatio: options.aspectRatio || undefined,
   };
 }
@@ -83,11 +86,11 @@ interface InteractionResponse {
   error?: { message?: string };
   steps?: {
     type: string;
-    content?: { type: string; mime_type?: string; data?: string }[];
+    content?: { type: string; mime_type?: string; data?: string; text?: string }[];
   }[];
 }
 
-async function generateInteraction({
+export async function generateGeminiImage({
   apiKey,
   prompt,
   settings,
@@ -112,6 +115,9 @@ async function generateInteraction({
           mime_type: mask.mimeType,
           annotations: [{ type: "image_metadata", reference_type: "mask" }],
         },
+        // Extra images (e.g. product references) must stay untagged: the API only
+        // accepts the base_image and mask reference types.
+        ...inputImages.slice(1),
       ]
     : inputImages;
 
@@ -124,13 +130,13 @@ async function generateInteraction({
     },
     signal: AbortSignal.timeout(300_000),
     body: JSON.stringify({
-      model: settings.model,
+      model: IMAGE_MODEL,
       input: [...input, { type: "text", text: prompt }],
       response_modalities: ["text", "image"],
       response_format: {
         type: "image",
         ...(mask
-          ? { mime_type: "image/png", image_size: "2K" }
+          ? { mime_type: "image/png", image_size: MASKED_EDIT_SIZE }
           : { image_size: settings.quality, aspect_ratio: settings.aspectRatio }),
       },
     }),
@@ -143,39 +149,16 @@ async function generateInteraction({
     );
   }
 
-  const image = result.steps
+  const parts = result.steps
     ?.filter((step) => step.type === "model_output")
-    .flatMap((step) => step.content ?? [])
-    .find((part) => part.type === "image" && part.data && part.mime_type);
-  if (!image) throw new ImageRequestError("Gemini returned no image.", 502);
-  return `data:${image.mime_type};base64,${image.data}`;
-}
-
-export async function generateGeminiImage(options: GenerateImageOptions): Promise<string> {
-  const { apiKey, prompt, settings, images = [], mask } = options;
-  if (settings.model === HARD_MASK_MODEL) return generateInteraction(options);
-  if (mask) throw new ImageRequestError("Masked edits require Nano Banana 3.");
-
-  const ai = new GoogleGenAI({ apiKey });
-  const result = await ai.models.generateContent({
-    model: settings.model,
-    contents: [...images.map((image) => ({ inlineData: image })), { text: prompt }],
-    config: {
-      responseModalities: [Modality.IMAGE],
-      ...(settings.quality || settings.aspectRatio ? {
-        imageConfig: { imageSize: settings.quality, aspectRatio: settings.aspectRatio },
-      } : {}),
-    },
-  });
-  const candidate = result.candidates?.[0];
-  if (!candidate) throw new Error("No image generated from API");
-  if (candidate.finishReason === "IMAGE_OTHER" || !candidate.content?.parts) {
-    throw new ImageRequestError(candidate.finishMessage || "Could not generate image");
+    .flatMap((step) => step.content ?? []) ?? [];
+  const image = parts.find((part) => part.type === "image" && part.data && part.mime_type);
+  if (!image) {
+    // When the model declines, its text usually says why.
+    const reason = parts.filter((part) => part.type === "text" && part.text).map((part) => part.text).join(" ").trim();
+    throw new ImageRequestError(reason ? `Gemini returned no image: ${reason}` : "Gemini returned no image.", 502);
   }
-
-  const image = candidate.content.parts.find((part) => part.inlineData?.data && part.inlineData.mimeType)?.inlineData;
-  if (!image) throw new Error("No image data in response");
-  return `data:${image.mimeType};base64,${image.data}`;
+  return `data:${image.mime_type};base64,${image.data}`;
 }
 
 export async function enhanceImagePrompt(apiKey: string, instruction: string, prompt: string) {

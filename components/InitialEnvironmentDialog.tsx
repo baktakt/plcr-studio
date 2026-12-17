@@ -1,30 +1,23 @@
 "use client";
 
 import { useState } from "react";
-import { DEFAULT_IMAGE_MODEL, IMAGE_ASPECT_RATIOS, IMAGE_MODELS, imageModelFor } from "@/lib/imageModels";
+import { DEFAULT_IMAGE_SIZE, type ImageSize } from "@/lib/imageModels";
+import GenerationSettingsSummary from "./GenerationSettingsSummary";
 
 interface InitialEnvironmentDialogProps {
   isOpen: boolean;
   onEnvironmentReady: (imageUrl: string) => void;
   onClose?: () => void;
-  selectedModel?: string;
-  onModelChange?: (model: string) => void;
-  selectedQuality?: string;
-  onQualityChange?: (quality: string) => void;
+  selectedQuality?: ImageSize;
   selectedAspectRatio?: string;
-  onAspectRatioChange?: (aspectRatio: string) => void;
 }
 
 export default function InitialEnvironmentDialog({
   isOpen,
   onEnvironmentReady,
   onClose,
-  selectedModel = DEFAULT_IMAGE_MODEL,
-  onModelChange,
-  selectedQuality = "",
-  onQualityChange,
+  selectedQuality = DEFAULT_IMAGE_SIZE,
   selectedAspectRatio = "",
-  onAspectRatioChange,
 }: InitialEnvironmentDialogProps) {
   const [mode, setMode] = useState<"upload" | "generate">("upload");
   const [prompt, setPrompt] = useState("");
@@ -33,8 +26,6 @@ export default function InitialEnvironmentDialog({
   const [showEnhancedPrompt, setShowEnhancedPrompt] = useState(false);
 
   if (!isOpen) return null;
-
-  const activeModel = imageModelFor(selectedModel) ?? IMAGE_MODELS[0];
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -68,7 +59,6 @@ export default function InitialEnvironmentDialog({
         },
         body: JSON.stringify({
           prompt,
-          model: selectedModel,
           quality: selectedQuality,
           aspectRatio: selectedAspectRatio,
         }),
@@ -140,53 +130,9 @@ export default function InitialEnvironmentDialog({
             </button>
           </div>
 
-          {/* Model, Quality, and Aspect Ratio Selectors (only show when generate mode is active) */}
-          {mode === "generate" && onModelChange && (
-            <div className="mb-6 space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  AI Model
-                </label>
-                <select
-                  value={selectedModel}
-                  onChange={(e) => onModelChange(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg font-medium text-sm text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                >
-                  {IMAGE_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                </select>
-              </div>
-
-              {onQualityChange && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Image size
-                  </label>
-                  <select
-                    value={selectedQuality}
-                    onChange={(e) => onQualityChange(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg font-medium text-sm text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100 disabled:cursor-not-allowed"
-                  >
-                    <option value="">Model default</option>
-                    {activeModel.sizes.map((size) => <option key={size} value={size}>{size}</option>)}
-                  </select>
-                </div>
-              )}
-
-              {onAspectRatioChange && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Aspect ratio
-                  </label>
-                  <select
-                    value={selectedAspectRatio}
-                    onChange={(e) => onAspectRatioChange(e.target.value)}
-                    className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg font-medium text-sm text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100 disabled:cursor-not-allowed"
-                  >
-                    <option value="">Choose aspect ratio...</option>
-                    {IMAGE_ASPECT_RATIOS.map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}
-                  </select>
-                </div>
-              )}
+          {mode === "generate" && (
+            <div className="mb-6">
+              <GenerationSettingsSummary size={selectedQuality} aspectRatio={selectedAspectRatio} />
             </div>
           )}
 

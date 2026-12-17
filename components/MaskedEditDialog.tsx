@@ -2,25 +2,48 @@
 
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from "react";
 import { maskDimensionsSupported, maskWorkingSize } from "@/lib/maskDimensions";
+import { MASKED_EDIT_SIZE, MAX_PRODUCT_REFERENCES } from "@/lib/imageModels";
+import GenerationSettingsSummary from "./GenerationSettingsSummary";
+import { toJpegDataUrl } from "@/lib/clientImages";
 
 export interface MaskedEditInput {
   image: string;
   mask: string;
+  productImages?: string[];
+}
+
+export interface ProductReference {
+  id: string;
+  url: string;
+  name?: string;
 }
 
 interface MaskedEditDialogProps {
   sourceUrl: string;
+  products?: ProductReference[];
+  /** Start with the products selected, e.g. when editing the environment image. */
+  preselectProducts?: boolean;
   isGenerating: boolean;
   onClose: () => void;
   onSubmit: (prompt: string, input: MaskedEditInput) => void;
 }
 
+// Product photos keep enough detail for labels and logos without bloating the request.
+const REFERENCE_MAX_SIDE = 2048;
+
 export default function MaskedEditDialog({
   sourceUrl,
+  products = [],
+  preselectProducts = false,
   isGenerating,
   onClose,
   onSubmit,
 }: MaskedEditDialogProps) {
+  const [selectedProducts, setSelectedProducts] = useState<string[]>(() =>
+    preselectProducts ? products.slice(0, MAX_PRODUCT_REFERENCES).map((product) => product.id) : []);
+  const [isPreparing, setIsPreparing] = useState(false);
+  const placingProduct = selectedProducts.length > 0;
+  const busy = isGenerating || isPreparing;
   const [image, setImage] = useState<HTMLImageElement | null>(null);
   const [mode, setMode] = useState<"edit" | "protect">("edit");
   const [erasing, setErasing] = useState(false);
@@ -56,7 +79,7 @@ export default function MaskedEditDialog({
     const context = canvas.getContext("2d", { willReadFrequently: true });
     const previous = lastPoint.current;
 
-    if (!context || isGenerating) return;
+    if (!context || busy) return;
     if (starting) {
       if (event.button !== 0 || previous) return;
       canvas.setPointerCapture(event.pointerId);
@@ -158,11 +181,23 @@ export default function MaskedEditDialog({
     }
   }
 
-  function submit() {
+  function toggleProduct(id: string) {
+    setError("");
+    setSelectedProducts((selected) => {
+      if (selected.includes(id)) return selected.filter((selectedId) => selectedId !== id);
+      if (selected.length >= MAX_PRODUCT_REFERENCES) {
+        setError(`Choose at most ${MAX_PRODUCT_REFERENCES} product images.`);
+        return selected;
+      }
+      return [...selected, id];
+    });
+  }
+
+  async function submit() {
     const source = sourceCanvas.current;
     const overlay = maskCanvas.current;
     const overlayContext = overlay?.getContext("2d", { willReadFrequently: true });
-    if (!source || !overlay || !overlayContext || !prompt.trim() || isGenerating) return;
+    if (!source || !overlay || !overlayContext || (!prompt.trim() && !placingProduct) || busy) return;
 
     const { width, height } = overlay;
     const mask = document.createElement("canvas");
@@ -192,7 +227,27 @@ export default function MaskedEditDialog({
 
     context.putImageData(selection, 0, 0);
     setError("");
-    onSubmit(prompt.trim(), { image: source.toDataURL("image/png"), mask: mask.toDataURL("image/png") });
+
+    let productImages: string[] | undefined;
+    if (placingProduct) {
+      setIsPreparing(true);
+      try {
+        productImages = await Promise.all(products
+          .filter((product) => selectedProducts.includes(product.id))
+          .map((product) => toJpegDataUrl(product.url, REFERENCE_MAX_SIDE)));
+      } catch {
+        setError("Could not prepare the product images.");
+        return;
+      } finally {
+        setIsPreparing(false);
+      }
+    }
+
+    onSubmit(prompt.trim(), {
+      image: source.toDataURL("image/png"),
+      mask: mask.toDataURL("image/png"),
+      ...(productImages ? { productImages } : {}),
+    });
   }
 
   return (
@@ -206,15 +261,17 @@ export default function MaskedEditDialog({
         <div className="flex items-start justify-between gap-4">
           <div>
             <h2 id="masked-edit-title" className="text-xl font-bold">Masked edit</h2>
-            <p className="text-sm text-gray-600">Hard-mask editing with Nano Banana 3.</p>
+            <p className="text-sm text-gray-600">
+              Hard-mask editing with Nano Banana 3. Pixels outside the painted area never change.
+            </p>
           </div>
-          <button type="button" aria-label="Close masked edit" onClick={onClose} disabled={isGenerating}
+          <button type="button" aria-label="Close masked edit" onClick={onClose} disabled={busy}
             className="rounded px-2 text-xl text-gray-600 hover:bg-gray-100 disabled:opacity-50">×</button>
         </div>
 
         {canEdit && size && (
           <>
-            <fieldset disabled={isGenerating} className="my-4 flex flex-wrap items-end gap-3 text-sm disabled:opacity-60">
+            <fieldset disabled={busy} className="my-4 flex flex-wrap items-end gap-3 text-sm disabled:opacity-60">
               <label className="grid gap-1">
                 Area to paint
                 <select
@@ -266,22 +323,51 @@ export default function MaskedEditDialog({
           Masked edits need a working image at least 512 pixels wide and high with an aspect ratio between 1:8 and 8:1.
         </p>}
 
+        {products.length > 0 && (
+          <fieldset disabled={busy} className="mt-4 text-sm disabled:opacity-60">
+            <legend className="font-medium">Place a product</legend>
+            <p className="text-gray-600">
+              Select product images to place the product in the painted area. It is sized to the scene and never extends past what you paint.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {products.map((product, index) => (
+                <button key={product.id} type="button" onClick={() => toggleProduct(product.id)}
+                  aria-pressed={selectedProducts.includes(product.id)}
+                  aria-label={`Product image ${product.name ?? index + 1}`}
+                  className="h-16 w-16 overflow-hidden rounded border-2 border-gray-200 bg-white aria-pressed:border-blue-600 aria-pressed:ring-2 aria-pressed:ring-blue-200">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={product.url} alt="" className="h-full w-full object-contain" />
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        )}
+
         <label className="mt-4 grid gap-1 text-sm font-medium">
-          Describe the change
+          {placingProduct ? "Placement notes (optional)" : "Describe the change"}
           <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)}
-            placeholder="Make the background lighter."
-            disabled={isGenerating} rows={2}
+            placeholder={placingProduct ? "Label facing the camera." : "Make the background lighter."}
+            disabled={busy} rows={2}
             className="w-full rounded border border-gray-300 p-2 font-normal" />
         </label>
         {error && <p role="alert" className="mt-2 text-sm text-red-700">{error}</p>}
 
+        <div className="mt-4">
+          <GenerationSettingsSummary
+            size={MASKED_EDIT_SIZE}
+            aspectRatioFallback="Same as image"
+            inputImages={2 + selectedProducts.length}
+            note={`Masked edits always come back at ${MASKED_EDIT_SIZE}, framed like the source image, whatever the top bar is set to.`}
+          />
+        </div>
+
         <div className="mt-4 flex justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={isGenerating}
+          <button type="button" onClick={onClose} disabled={busy}
             className="rounded bg-gray-100 px-4 py-2 text-sm disabled:opacity-50">Cancel</button>
           <button type="button" onClick={submit}
-            disabled={!canEdit || !hasMarks || !prompt.trim() || isGenerating}
+            disabled={!canEdit || !hasMarks || (!prompt.trim() && !placingProduct) || busy}
             className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
-            {isGenerating ? "Generating…" : "Generate masked edit"}
+            {busy ? "Generating…" : placingProduct ? "Place product" : "Generate masked edit"}
           </button>
         </div>
       </section>

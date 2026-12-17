@@ -4,7 +4,56 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import type { ImageMetadata } from "@/types/canvas";
 import IteratePromptDialog from "./IteratePromptDialog";
 import MaskedEditDialog, { type MaskedEditInput } from "./MaskedEditDialog";
-import { HARD_MASK_MODEL, IMAGE_ASPECT_RATIOS, IMAGE_MODELS, imageModelFor } from "@/lib/imageModels";
+import { IMAGE_ASPECT_RATIOS, IMAGE_MODEL_LABEL, IMAGE_SIZES, isImageSize, type ImageSize } from "@/lib/imageModels";
+import { estimateImageCost, formatCost } from "@/lib/imagePricing";
+import GenerationSettingsSummary from "./GenerationSettingsSummary";
+import { fileId as hashFileId, readFileAsDataUrl, toJpegDataUrl } from "@/lib/clientImages";
+
+interface ImageCrop {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  naturalWidth: number;
+  naturalHeight: number;
+}
+
+const FILE_EXTENSIONS: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
+/** Download an image as a file; if Excalidraw's crop tool was used, only the cropped part. */
+async function downloadImage(dataURL: string, crop: ImageCrop | null) {
+  let blob = await (await fetch(dataURL)).blob();
+
+  if (crop) {
+    const image = new Image();
+    image.src = dataURL;
+    await image.decode();
+    // Crop coordinates are in the image's natural pixels as they were when cropped.
+    const scale = image.naturalWidth / crop.naturalWidth;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(crop.width * scale);
+    canvas.height = Math.round(crop.height * scale);
+    canvas.getContext('2d')?.drawImage(
+      image, crop.x * scale, crop.y * scale, crop.width * scale, crop.height * scale,
+      0, 0, canvas.width, canvas.height,
+    );
+    blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((result) => result ? resolve(result) : reject(new Error('Could not crop the image.')), 'image/png'));
+  }
+
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `plcr-studio-${stamp}.${FILE_EXTENSIONS[blob.type] ?? 'png'}`;
+  link.click();
+  // Give the browser time to start the download before freeing the blob.
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+}
 
 interface EnhancedExcalidrawCanvasProps {
   onImageAdded: (metadata: ImageMetadata) => void;
@@ -17,12 +66,11 @@ interface EnhancedExcalidrawCanvasProps {
   isGenerating: boolean;
   canGenerateImage: boolean;
   onExcalidrawAPIReady: (api: any) => void;
-  selectedModel: string;
-  onModelChange: (model: string) => void;
-  selectedQuality: string;
-  onQualityChange: (quality: string) => void;
+  selectedQuality: ImageSize;
+  onQualityChange: (quality: ImageSize) => void;
   selectedAspectRatio: string;
   onAspectRatioChange: (aspectRatio: string) => void;
+  productImages: ImageMetadata[];
 }
 
 export default function EnhancedExcalidrawCanvas({
@@ -36,12 +84,11 @@ export default function EnhancedExcalidrawCanvas({
   isGenerating,
   canGenerateImage,
   onExcalidrawAPIReady,
-  selectedModel,
-  onModelChange,
   selectedQuality,
   onQualityChange,
   selectedAspectRatio,
   onAspectRatioChange,
+  productImages,
 }: EnhancedExcalidrawCanvasProps) {
   // Dynamic import state
   const [Excalidraw, setExcalidraw] = useState<any>(null);
@@ -56,7 +103,7 @@ export default function EnhancedExcalidrawCanvas({
   const frameMembershipRef = useRef<Map<string, 'environment' | 'product' | null>>(new Map());
 
   // Iterate prompt dialog state
-  const [imageEdit, setImageEdit] = useState<{ imageUrl: string; masked: boolean } | null>(null);
+  const [imageEdit, setImageEdit] = useState<{ imageUrl: string; masked: boolean; isEnvironment?: boolean } | null>(null);
   const [isIterating, setIsIterating] = useState(false);
 
   // Create asset dialog state
@@ -65,6 +112,24 @@ export default function EnhancedExcalidrawCanvas({
 
   // Selected image tracking for floating menu
   const [selectedImageElement, setSelectedImageElement] = useState<any>(null);
+
+  // Excalidraw shrinks uploaded images to 1440 px. Keep each original, keyed by its file id,
+  // so generation, edits and Save to Disk use the full-resolution image.
+  const originalUrlsRef = useRef<Map<string, string>>(new Map());
+
+  const generateIdForFile = useCallback(async (file: File) => {
+    const id = await hashFileId(file);
+    if (file.type !== 'image/svg+xml' && !originalUrlsRef.current.has(id)) {
+      originalUrlsRef.current.set(id, await readFileAsDataUrl(file));
+    }
+    return id;
+  }, []);
+
+  /** The full-resolution data URL for a canvas file: the original upload, else the canvas copy. */
+  const fullResolutionUrl = useCallback((fileId: string | undefined): string | undefined => {
+    if (!fileId) return undefined;
+    return originalUrlsRef.current.get(fileId) ?? excalidrawAPIRef.current?.getFiles()[fileId]?.dataURL;
+  }, []);
 
   // Load Excalidraw dynamically
   useEffect(() => {
@@ -222,29 +287,26 @@ export default function EnhancedExcalidrawCanvas({
     }, 100);
   }, [onExcalidrawAPIReady]);
 
-  // Handle save to disk - triggers Excalidraw's native export dialog
-  const handleSaveToDisk = useCallback(() => {
-    // Trigger Excalidraw's native export dialog (Cmd+Shift+E)
-    const event = new KeyboardEvent('keydown', {
-      key: 'e',
-      code: 'KeyE',
-      shiftKey: true,
-      metaKey: true, // Cmd on Mac
-      ctrlKey: false,
-      bubbles: true,
-      cancelable: true,
-    });
+  // Save the selected image's own file at full resolution. Excalidraw's export dialog would
+  // redraw it at canvas size with padding and a background (the white frame).
+  const handleSaveToDisk = useCallback(async () => {
+    const api = excalidrawAPIRef.current;
+    if (!api || !selectedImageElement) return;
+    const element = api.getSceneElements().find((el: any) => el.id === selectedImageElement.id) ?? selectedImageElement;
+    const dataURL = fullResolutionUrl(element.fileId);
+    if (!dataURL) return;
 
-    // Dispatch the event to the Excalidraw container
-    const excalidrawContainer = document.querySelector('.excalidraw');
-    if (excalidrawContainer) {
-      excalidrawContainer.dispatchEvent(event);
+    try {
+      await downloadImage(dataURL, element.crop ?? null);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not save the image.');
     }
-  }, []);
+  }, [selectedImageElement, fullResolutionUrl]);
 
   function openImageEdit(masked: boolean) {
-    const imageUrl = excalidrawAPIRef.current?.getFiles()[selectedImageElement?.fileId]?.dataURL;
-    if (imageUrl) setImageEdit({ imageUrl, masked });
+    const imageUrl = fullResolutionUrl(selectedImageElement?.fileId);
+    const isEnvironment = frameMembershipRef.current.get(selectedImageElement?.id) === 'environment';
+    if (imageUrl) setImageEdit({ imageUrl, masked, isEnvironment });
   }
 
   const handleIterateSubmit = useCallback(async (prompt: string, maskedInput?: MaskedEditInput) => {
@@ -259,8 +321,9 @@ export default function EnhancedExcalidrawCanvas({
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(maskedInput
-          ? { ...maskedInput, prompt, model: HARD_MASK_MODEL }
-          : { image: imageEdit.imageUrl, prompt, model: selectedModel, quality: selectedQuality, aspectRatio: selectedAspectRatio }),
+          ? { ...maskedInput, prompt }
+          // Unmasked edits don't need exact pixels; cap the size so the request stays small.
+          : { image: await toJpegDataUrl(imageEdit.imageUrl, 4096), prompt, quality: selectedQuality, aspectRatio: selectedAspectRatio }),
       });
 
       const data = await response.json();
@@ -394,7 +457,7 @@ export default function EnhancedExcalidrawCanvas({
     } finally {
       setIsIterating(false);
     }
-  }, [imageEdit, selectedModel, selectedQuality, selectedAspectRatio]);
+  }, [imageEdit, selectedQuality, selectedAspectRatio]);
 
   // Helper function to check if an image is inside a frame
   const getImageFrameType = useCallback((imageEl: any, elements: any[]): 'environment' | 'product' | null => {
@@ -458,7 +521,8 @@ export default function EnhancedExcalidrawCanvas({
           id: `${imageType}-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`,
           type: imageType,
           dataUrl: fileData.dataURL,
-          highResDataUrl: fileData.dataURL, // Store high-res for API calls
+          // The original upload, not Excalidraw's 1440 px copy
+          highResDataUrl: originalUrlsRef.current.get(imageEl.fileId) ?? fileData.dataURL,
           excalidrawFileId: imageEl.fileId,
           excalidrawElementId: imageEl.id,
           addedAt: Date.now(),
@@ -585,7 +649,6 @@ export default function EnhancedExcalidrawCanvas({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt,
-          model: selectedModel,
           quality: selectedQuality,
           aspectRatio: selectedAspectRatio,
         }),
@@ -712,91 +775,70 @@ export default function EnhancedExcalidrawCanvas({
     } finally {
       setIsCreatingAsset(false);
     }
-  }, [selectedModel, selectedQuality, selectedAspectRatio]);
+  }, [selectedQuality, selectedAspectRatio]);
 
   // Custom top-right UI with icon buttons
   const renderTopRightUI = useCallback(() => {
-    const activeModel = imageModelFor(selectedModel) ?? IMAGE_MODELS[0];
-    const hasModelSelected = selectedModel !== '';
+    const selectStyle = {
+      padding: '0.5rem',
+      border: '1px solid #e5e7eb',
+      borderRadius: '0.375rem',
+      fontSize: '14px',
+      fontWeight: '500',
+      backgroundColor: 'white',
+      cursor: 'pointer',
+    };
 
     return (
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-        {/* Model Selector */}
-        <select
-          value={selectedModel}
-          onChange={(e) => onModelChange(e.target.value)}
-          style={{
-            padding: '0.5rem',
-            border: '1px solid #e5e7eb',
-            borderRadius: '0.375rem',
-            fontSize: '14px',
-            fontWeight: '500',
-            backgroundColor: 'white',
-            cursor: 'pointer',
-          }}
-          title="AI Model"
-        >
-          {IMAGE_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-        </select>
-
-        {/* Image size selector */}
+        {/* Image size: the one setting every generation uses (Nano Banana 3 is the only model) */}
         <select
           value={selectedQuality}
-          onChange={(e) => onQualityChange(e.target.value)}
-          style={{
-            padding: '0.5rem',
-            border: '1px solid #e5e7eb',
-            borderRadius: '0.375rem',
-            fontSize: '14px',
-            fontWeight: '500',
-            backgroundColor: 'white',
-            cursor: 'pointer',
-          }}
-          title="Image size"
+          onChange={(e) => { if (isImageSize(e.target.value)) onQualityChange(e.target.value); }}
+          style={selectStyle}
+          title={`${IMAGE_MODEL_LABEL} output size`}
+          aria-label="Image size"
         >
-          <option value="">Model default</option>
-          {activeModel.sizes.map((size) => <option key={size} value={size}>{size}</option>)}
+          {IMAGE_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
         </select>
 
         {/* Aspect Ratio Selector */}
         <select
           value={selectedAspectRatio}
           onChange={(e) => onAspectRatioChange(e.target.value)}
-          disabled={!hasModelSelected}
-          style={{
-            padding: '0.5rem',
-            border: '1px solid #e5e7eb',
-            borderRadius: '0.375rem',
-            fontSize: '14px',
-            fontWeight: '500',
-            backgroundColor: !hasModelSelected ? '#f3f4f6' : 'white',
-            cursor: !hasModelSelected ? 'not-allowed' : 'pointer',
-            opacity: !hasModelSelected ? 0.6 : 1,
-          }}
+          style={selectStyle}
           title="Aspect Ratio"
+          aria-label="Aspect ratio"
         >
-          <option value="">Choose aspect ratio...</option>
+          <option value="">Auto aspect ratio</option>
           {IMAGE_ASPECT_RATIOS.map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}
         </select>
+
+        <span
+          style={{ fontSize: '13px', color: '#4b5563', whiteSpace: 'nowrap' }}
+          title="Estimated cost per generated image at Google's list price, excluding thinking text"
+        >
+          {formatCost(estimateImageCost(selectedQuality))} / image
+        </span>
 
         {/* Generate Image Button (Sparkles Icon) */}
         <button
           onClick={onGenerateImage}
-          disabled={!hasModelSelected || isGenerating || !canGenerateImage}
-          title={!hasModelSelected ? "Please select a model first" : !canGenerateImage ? "Add environment (in Environment frame) and product images (in Product frame) to generate" : "Generate Image"}
+          disabled={isGenerating || !canGenerateImage}
+          title={!canGenerateImage ? "Add environment (in Environment frame) and product images (in Product frame) to generate" : "Generate Image"}
           style={{
-            background: (!hasModelSelected || isGenerating || !canGenerateImage) ? '#9ca3af' : '#3b82f6',
+            background: (isGenerating || !canGenerateImage) ? '#9ca3af' : '#3b82f6',
             border: 'none',
             color: '#fff',
             padding: '0.5rem',
             borderRadius: '0.375rem',
-            cursor: (!hasModelSelected || isGenerating || !canGenerateImage) ? 'not-allowed' : 'pointer',
+            cursor: (isGenerating || !canGenerateImage) ? 'not-allowed' : 'pointer',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             width: '36px',
             height: '36px',
-            opacity: (!hasModelSelected || !canGenerateImage) ? 0.5 : 1,
+            opacity: (!canGenerateImage) ? 0.5 : 1,
           }}
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -807,21 +849,20 @@ export default function EnhancedExcalidrawCanvas({
         {/* Generate Environment Button (Image Icon) */}
         <button
           onClick={onGenerateEnvironment}
-          disabled={!hasModelSelected}
-          title={!hasModelSelected ? "Please select a model first" : "Generate Environment"}
+          title={"Generate Environment"}
           style={{
-            background: !hasModelSelected ? '#9ca3af' : '#8b5cf6',
+            background: '#8b5cf6',
             border: 'none',
             color: '#fff',
             padding: '0.5rem',
             borderRadius: '0.375rem',
-            cursor: !hasModelSelected ? 'not-allowed' : 'pointer',
+            cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             width: '36px',
             height: '36px',
-            opacity: !hasModelSelected ? 0.5 : 1,
+            opacity: 1,
           }}
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -834,21 +875,20 @@ export default function EnhancedExcalidrawCanvas({
         {/* Create Asset Button (Plus Icon) */}
         <button
           onClick={() => setShowCreateAssetDialog(true)}
-          disabled={!hasModelSelected}
-          title={!hasModelSelected ? "Please select a model first" : "Create Asset from Prompt"}
+          title={"Create Asset from Prompt"}
           style={{
-            background: !hasModelSelected ? '#9ca3af' : '#10b981',
+            background: '#10b981',
             border: 'none',
             color: '#fff',
             padding: '0.5rem',
             borderRadius: '0.375rem',
-            cursor: !hasModelSelected ? 'not-allowed' : 'pointer',
+            cursor: 'pointer',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             width: '36px',
             height: '36px',
-            opacity: !hasModelSelected ? 0.5 : 1,
+            opacity: 1,
           }}
         >
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -857,7 +897,7 @@ export default function EnhancedExcalidrawCanvas({
         </button>
       </div>
     );
-  }, [onGenerateImage, onGenerateEnvironment, isGenerating, canGenerateImage, selectedModel, onModelChange, selectedQuality, onQualityChange, selectedAspectRatio, onAspectRatioChange]);
+  }, [onGenerateImage, onGenerateEnvironment, isGenerating, canGenerateImage, selectedQuality, onQualityChange, selectedAspectRatio, onAspectRatioChange]);
 
   // Loading state
   if (!Excalidraw) {
@@ -875,6 +915,7 @@ export default function EnhancedExcalidrawCanvas({
     <div className="h-full relative">
       <Excalidraw
         excalidrawAPI={onExcalidrawMount}
+        generateIdForFile={generateIdForFile}
         initialData={{
           appState: {
             viewBackgroundColor: "#ffffff",
@@ -948,6 +989,8 @@ export default function EnhancedExcalidrawCanvas({
       {imageEdit?.masked ? (
         <MaskedEditDialog
           sourceUrl={imageEdit.imageUrl}
+          products={productImages.map((product) => ({ id: product.id, url: product.highResDataUrl, name: product.name }))}
+          preselectProducts={imageEdit.isEnvironment}
           onSubmit={handleIterateSubmit}
           onClose={() => setImageEdit(null)}
           isGenerating={isIterating}
@@ -955,6 +998,7 @@ export default function EnhancedExcalidrawCanvas({
       ) : (
         <IteratePromptDialog
           isOpen={Boolean(imageEdit)}
+          settings={<GenerationSettingsSummary size={selectedQuality} aspectRatio={selectedAspectRatio} inputImages={1} />}
           onSubmit={handleIterateSubmit}
           onClose={() => setImageEdit(null)}
           isGenerating={isIterating}
@@ -977,6 +1021,10 @@ export default function EnhancedExcalidrawCanvas({
                 >
                   ×
                 </button>
+              </div>
+
+              <div className="mb-4">
+                <GenerationSettingsSummary size={selectedQuality} aspectRatio={selectedAspectRatio} />
               </div>
 
               <p className="text-gray-600 mb-4">

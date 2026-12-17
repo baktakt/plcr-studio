@@ -3,6 +3,7 @@ import {
   generateGeminiImage,
   imageErrorResponse,
   ImageRequestError,
+  readJsonBody,
   requireGeminiKey,
   resolveImageSettings,
   parseImageDataUrl,
@@ -10,7 +11,7 @@ import {
 
 export async function POST(request: NextRequest) {
   try {
-    const { sketchImage, environmentImage, productImages, prompt, isFirstIteration, model, quality, aspectRatio } = await request.json();
+    const { sketchImage, environmentImage, productImages, prompt, isFirstIteration, model, quality, aspectRatio } = await readJsonBody(request);
     if (!sketchImage || !environmentImage || typeof prompt !== "string" || !prompt.trim()) {
       throw new ImageRequestError("Missing required parameters (sketchImage, environmentImage, or prompt)");
     }

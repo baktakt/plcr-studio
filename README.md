@@ -26,7 +26,7 @@ Perfect for:
 - **Frame-Based Organization**: Separate frames for environment, products, and assets
 
 ### 🤖 **AI-Powered Generation**
-- **Image models:** Nano Banana 3, Gemini 3.1 Flash Image, and Gemini 3 Pro Image
+- **Image model:** Nano Banana 3, the cheapest Gemini image model per image and the only one with hard masks
 - **Multiple Aspect Ratios**: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9
 - **Smart Prompting**: AI enhances environment generation prompts for photorealism
 - **Multi-Reference Support**: Use multiple product images for better understanding of the object
@@ -93,16 +93,25 @@ Perfect for:
 
 ## 📖 Usage Guide
 
-### Step 1: Select Your AI Model
+### Step 1: Choose Size and Aspect Ratio
 
-**Nano Banana 3** is the default. Choose **Gemini 3.1 Flash Image** or **Gemini 3 Pro Image** from the same dropdown.
+Every image is generated with **Nano Banana 3**. The top bar sets the settings all generations use:
 
-### Step 2: Configure Generation Settings
+- **Image size**: 1K, 2K (default), 4K or 8K.
+- **Aspect ratio**: Auto or one of 10 fixed ratios.
 
-- **Image size** supports 1K, 2K, and 4K. Nano Banana 3 also offers 8K.
-- **Aspect Ratio**: Select from 10 different aspect ratios
+Next to them is the estimated cost per image at Google's list price. Each dialog shows the settings it will use and its estimate, which also counts the input images. Masked edits always return a 2K image framed like the source.
 
-### Step 3: Set Up Your Environment
+| Size | Estimated cost per image |
+|---|---|
+| 1K | $0.034 |
+| 2K | $0.050 |
+| 4K | $0.113 |
+| 8K | $0.340 |
+
+The prices live in `lib/imagePricing.ts` (checked 2026-12-17 against [Google's pricing page](https://aistudio.google.com/docs/pricing)). The estimate leaves out the model's thinking text, which is usually a small extra.
+
+### Step 2: Set Up Your Environment
 
 **Option A: Generate Environment**
 1. Click the "Generate Environment" button (image icon)
@@ -114,20 +123,20 @@ Perfect for:
 1. Drag and drop an image into the Environment frame
 2. The image automatically positions at the back layer for annotations
 
-### Step 4: Add Your Products
+### Step 3: Add Your Products
 
 1. Drag and drop product images into the Product frame
 2. Multiple product images help the AI understand the object better
 3. Products automatically layer behind annotations
 
-### Step 5: Annotate Placement
+### Step 4: Annotate Placement
 
 Use Excalidraw's tools to show the AI where to place products:
 - **Arrows**: Point to exact placement locations
 - **Circles**: Highlight areas of interest
 - **Text**: Add specific instructions or notes
 
-### Step 6: Generate Composition
+### Step 5: Generate Composition
 
 1. Click the "Generate Image" button (sparkles icon)
 2. The AI will:
@@ -137,7 +146,7 @@ Use Excalidraw's tools to show the AI where to place products:
    - Match lighting, shadows, and perspective
 3. The result appears on the canvas as a new image
 
-### Step 7: Iterate & Refine
+### Step 6: Iterate & Refine
 
 - Select an image on the canvas to open the image actions.
 - **Improve Image** applies a text edit to the image.
@@ -148,6 +157,12 @@ Use Excalidraw's tools to show the AI where to place products:
 1. Select the image and choose **Masked edit**.
 2. Paint the area to edit. To keep a product fixed while changing its setting, choose **Area to protect** and paint over the product. You can also import a PNG mask matching the source or working image size. White marks the editable area and black protects the rest.
 3. Describe the change and choose **Generate masked edit**. The result appears as a new image on the canvas.
+
+#### Placing a product with a mask
+
+Select the environment image and choose **Masked edit**. The images in the Product frame appear under **Place a product** and start selected (up to 4). Paint where the product should go, optionally add notes such as "label facing the camera", and choose **Place product**. The product is sized to the scene and never extends past the painted area, and every pixel outside it stays unchanged. This also works on a generated image: select the product images in the dialog yourself.
+
+Use this when the background must stay pixel-exact. Use the annotation flow (**Generate Image**) for changes that are not tied to one area.
 
 Masked edits use Nano Banana 3. The editing copy fits within its 2K pixel budget, and each side must be at least 512 pixels. The server restores protected pixels from the editing copy before returning the PNG.
 
@@ -306,12 +321,12 @@ All API routes are server-side and located in `app/api/`:
 
 - **POST /api/generate-environment** - Generate photorealistic environments from text
 - **POST /api/generate-combination** places products into environments using annotations.
-- **POST /api/generate-improvement** edits an image with a prompt and an optional `mask` PNG data URL.
+- **POST /api/generate-improvement** edits an image with a prompt and an optional `mask` PNG data URL. With a mask, `productImages` (up to 4 data URLs) adds product references and makes the prompt optional.
 - **POST /api/generate-asset** generates a standalone object.
 
 ### Model Configuration
 
-The controls use the model list in `lib/imageModels.ts`. Nano Banana 3 (`gemini-nano-banana-3`) uses the Gemini Interactions API. Gemini 3.1 Flash Image (`gemini-3.1-flash-image`) and Gemini 3 Pro Image (`gemini-3-pro-image`) use GenerateContent. Environment and asset prompt enhancement uses `gemini-3.5-flash-lite`.
+`lib/imageModels.ts` defines the model, sizes and aspect ratios. All image requests go to Nano Banana 3 (`gemini-nano-banana-3`) through the Gemini Interactions API; the API rejects any other `model` value. Environment and asset prompt enhancement uses `gemini-3.5-flash-lite`.
 
 See the [Gemini hard-mask editing documentation](https://aistudio.google.com/docs/image-generation#hard-mask-editing) for the provider's mask format and image limits.
 
