@@ -20,10 +20,18 @@ function maskPng(pixels: Buffer, maskWidth = width) {
   return sharp(pixels, { raw: { width: maskWidth, height, channels: 1 } }).png().toBuffer();
 }
 
-function request(body: { image: string; mask: string; model?: string; quality?: string; aspectRatio?: string }) {
+function request(body: {
+  image: string;
+  mask?: string;
+  model?: string;
+  quality?: string;
+  aspectRatio?: string;
+  prompt?: string;
+  productImages?: unknown;
+}) {
   return new NextRequest("http://localhost:3000/api/generate-improvement", {
     method: "POST",
-    body: JSON.stringify({ ...body, prompt: "Change the background." }),
+    body: JSON.stringify({ prompt: "Change the background.", ...body }),
   });
 }
 
@@ -100,11 +108,78 @@ describe("masked image edits", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
-  it("rejects masked edits on models without hard-mask support", async () => {
+  it("rejects masked edits on any other model", async () => {
     const mask = imageUrl(await maskPng(Buffer.alloc(width * height, 255)));
     const response = await POST(request({ image: originalImage, mask, model: "gemini-3-pro-image" }));
     expect(response.status).toBe(400);
-    expect((await response.json()).message).toContain("require Nano Banana 3");
+    expect((await response.json()).message).toContain("Unsupported image model");
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  describe("with product references", () => {
+    async function halfMask() {
+      const mask = Buffer.alloc(width * height, 255);
+      for (let row = 0; row < height; row++) mask.fill(0, row * width, row * width + width / 2);
+      return imageUrl(await maskPng(mask));
+    }
+
+    it("sends the references untagged after the base image and mask, with a placement prompt", async () => {
+      mockFetch.mockResolvedValue(Response.json({
+        steps: [{ type: "model_output", content: [{ type: "image", mime_type: "image/png", data: (await png("#0000ff")).toString("base64") }] }],
+      }));
+      const product = `data:image/jpeg;base64,${Buffer.from("product").toString("base64")}`;
+
+      const response = await POST(request({
+        image: originalImage,
+        mask: await halfMask(),
+        prompt: "",
+        productImages: [product, product],
+      }));
+
+      expect(response.status).toBe(200);
+      const payload = JSON.parse(String(mockFetch.mock.calls[0][1]?.body));
+      expect(payload.input).toHaveLength(5);
+      expect(payload.input[0].annotations[0].reference_type).toBe("base_image");
+      expect(payload.input[1].annotations[0].reference_type).toBe("mask");
+      for (const reference of payload.input.slice(2, 4)) {
+        expect(reference).toEqual({ type: "image", data: Buffer.from("product").toString("base64"), mime_type: "image/jpeg" });
+      }
+      const text = payload.input[4].text;
+      expect(text).toContain("Images 3 to 4 are reference photos of one product");
+      expect(text).toContain("Place exactly one instance of the product");
+      expect(text).not.toContain("User instructions");
+    });
+
+    it("appends the user's notes to the placement prompt", async () => {
+      mockFetch.mockResolvedValue(Response.json({
+        steps: [{ type: "model_output", content: [{ type: "image", mime_type: "image/png", data: (await png("#0000ff")).toString("base64") }] }],
+      }));
+      await POST(request({ image: originalImage, mask: await halfMask(), prompt: "Label facing camera", productImages: [originalImage] }));
+      const text = JSON.parse(String(mockFetch.mock.calls[0][1]?.body)).input.at(-1).text;
+      expect(text).toContain("Image 3 is a reference photo of the product.");
+      expect(text).toContain("User instructions: Label facing camera");
+    });
+
+    it("rejects too many references", async () => {
+      const response = await POST(request({
+        image: originalImage, mask: await halfMask(), productImages: Array(5).fill(originalImage),
+      }));
+      expect(response.status).toBe(400);
+      expect((await response.json()).message).toContain("at most 4");
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it("rejects references without a mask", async () => {
+      const response = await POST(request({ image: originalImage, productImages: [originalImage] }));
+      expect(response.status).toBe(400);
+      expect((await response.json()).message).toContain("only supported for masked edits");
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it("still requires a prompt when there are no references", async () => {
+      const response = await POST(request({ image: originalImage, mask: await halfMask(), prompt: "  " }));
+      expect(response.status).toBe(400);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
   });
 });

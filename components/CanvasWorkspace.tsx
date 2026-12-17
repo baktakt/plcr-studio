@@ -7,7 +7,7 @@ import UserMenu from "./UserMenu";
 import { useImageMetadata } from "@/hooks/useImageMetadata";
 import { useGenerationManager } from "@/hooks/useGenerationManager";
 import type { ImageMetadata } from "@/types/canvas";
-import { DEFAULT_IMAGE_MODEL, imageModelFor } from "@/lib/imageModels";
+import { DEFAULT_IMAGE_SIZE, type ImageSize } from "@/lib/imageModels";
 
 export default function CanvasWorkspace() {
   // Environment setup state
@@ -25,16 +25,9 @@ export default function CanvasWorkspace() {
 
   // Generation state
   const [isGenerating, setIsGenerating] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<string>(DEFAULT_IMAGE_MODEL);
-  const [selectedQuality, setSelectedQuality] = useState<string>("");
+  // Chosen in the top bar; every dialog generates with these.
+  const [selectedQuality, setSelectedQuality] = useState<ImageSize>(DEFAULT_IMAGE_SIZE);
   const [selectedAspectRatio, setSelectedAspectRatio] = useState<string>("");
-
-  function changeModel(model: string) {
-    const choice = imageModelFor(model);
-    if (!choice) return;
-    setSelectedModel(choice.id);
-    setSelectedQuality((quality) => choice.sizes.some((size) => size === quality) ? quality : "");
-  }
 
   // Excalidraw API reference
   const [excalidrawAPI, setExcalidrawAPI] = useState<any>(null);
@@ -265,7 +258,7 @@ export default function CanvasWorkspace() {
     setIsGenerating(true);
 
     try {
-      const generatedImageUrl = await generateImage(selectedModel, selectedQuality, selectedAspectRatio);
+      const generatedImageUrl = await generateImage(selectedQuality, selectedAspectRatio);
 
       if (generatedImageUrl) {
         await addGeneratedImageToCanvas(generatedImageUrl);
@@ -275,7 +268,7 @@ export default function CanvasWorkspace() {
     } finally {
       setIsGenerating(false);
     }
-  }, [generateImage, addGeneratedImageToCanvas, selectedModel, selectedQuality, selectedAspectRatio, canGenerate]);
+  }, [generateImage, addGeneratedImageToCanvas, selectedQuality, selectedAspectRatio, canGenerate]);
 
   // Handle generate environment button
   const handleGenerateEnvironment = useCallback(() => {
@@ -329,12 +322,8 @@ export default function CanvasWorkspace() {
         isOpen={showEnvironmentDialog}
         onEnvironmentReady={handleEnvironmentReady}
         onClose={() => setShowEnvironmentDialog(false)}
-        selectedModel={selectedModel}
-        onModelChange={changeModel}
         selectedQuality={selectedQuality}
-        onQualityChange={setSelectedQuality}
         selectedAspectRatio={selectedAspectRatio}
-        onAspectRatioChange={setSelectedAspectRatio}
       />
 
       {/* Main canvas - always shown */}
@@ -352,12 +341,11 @@ export default function CanvasWorkspace() {
             isGenerating={isGenerating}
             canGenerateImage={canGenerate()}
             onExcalidrawAPIReady={setExcalidrawAPI}
-            selectedModel={selectedModel}
-            onModelChange={changeModel}
             selectedQuality={selectedQuality}
             onQualityChange={setSelectedQuality}
             selectedAspectRatio={selectedAspectRatio}
             onAspectRatioChange={setSelectedAspectRatio}
+            productImages={getProductImages()}
           />
         </div>
       </div>

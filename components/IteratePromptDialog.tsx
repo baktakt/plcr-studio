@@ -1,12 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 interface IteratePromptDialogProps {
   isOpen: boolean;
   onSubmit: (prompt: string) => void;
   onClose: () => void;
   isGenerating?: boolean;
+  /** Read-only summary of the settings this edit will use. */
+  settings?: ReactNode;
 }
 
 export default function IteratePromptDialog({
@@ -14,6 +16,7 @@ export default function IteratePromptDialog({
   onSubmit,
   onClose,
   isGenerating = false,
+  settings,
 }: IteratePromptDialogProps) {
   const [prompt, setPrompt] = useState("");
 
@@ -42,6 +45,8 @@ export default function IteratePromptDialog({
               ×
             </button>
           </div>
+
+          {settings && <div className="mb-4">{settings}</div>}
 
           <p className="text-gray-600 mb-4">
             Describe what changes you want to make to this image:

@@ -12,6 +12,12 @@ const nextConfig: NextConfig = {
   },
   // Acknowledge webpack config exists (required in Next.js 16 with Turbopack)
   turbopack: {},
+  experimental: {
+    // proxy.ts runs on every API route, and Next.js then cuts request bodies off at 10 MB.
+    // A masked edit sends a lossless 2K PNG, its mask and up to four product photos as
+    // base64, which can reach about 20 MB.
+    proxyClientMaxBodySize: "32mb",
+  },
   images: {
     remotePatterns: [
       {
