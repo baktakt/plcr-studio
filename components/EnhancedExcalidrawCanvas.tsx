@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import type { ImageMetadata } from "@/types/canvas";
 import IteratePromptDialog from "./IteratePromptDialog";
+import MaskedEditDialog, { type MaskedEditInput } from "./MaskedEditDialog";
+import { HARD_MASK_MODEL, IMAGE_ASPECT_RATIOS, IMAGE_MODELS, imageModelFor } from "@/lib/imageModels";
 
 interface EnhancedExcalidrawCanvasProps {
   onImageAdded: (metadata: ImageMetadata) => void;
@@ -54,8 +56,7 @@ export default function EnhancedExcalidrawCanvas({
   const frameMembershipRef = useRef<Map<string, 'environment' | 'product' | null>>(new Map());
 
   // Iterate prompt dialog state
-  const [showIterateDialog, setShowIterateDialog] = useState(false);
-  const [iterateImageId, setIterateImageId] = useState<string | null>(null);
+  const [imageEdit, setImageEdit] = useState<{ imageUrl: string; masked: boolean } | null>(null);
   const [isIterating, setIsIterating] = useState(false);
 
   // Create asset dialog state
@@ -241,39 +242,25 @@ export default function EnhancedExcalidrawCanvas({
     }
   }, []);
 
-  // Handle iterate submission
-  const handleIterateSubmit = useCallback(async (prompt: string) => {
-    if (!iterateImageId || !excalidrawAPIRef.current) return;
+  function openImageEdit(masked: boolean) {
+    const imageUrl = excalidrawAPIRef.current?.getFiles()[selectedImageElement?.fileId]?.dataURL;
+    if (imageUrl) setImageEdit({ imageUrl, masked });
+  }
+
+  const handleIterateSubmit = useCallback(async (prompt: string, maskedInput?: MaskedEditInput) => {
+    if (!imageEdit || !excalidrawAPIRef.current) return;
 
     try {
       setIsIterating(true);
 
-      const files = excalidrawAPIRef.current.getFiles();
-      const elements = excalidrawAPIRef.current.getSceneElements();
-      const imageElement = elements.find((el: any) => el.id === iterateImageId);
-
-      if (!imageElement || !imageElement.fileId) {
-        throw new Error('Image not found');
-      }
-
-      const fileData = files[imageElement.fileId];
-      if (!fileData || !fileData.dataURL) {
-        throw new Error('Image data not found');
-      }
-
-      // Call generate-improvement API with just the selected image and prompt
       const response = await fetch('/api/generate-improvement', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          image: fileData.dataURL,
-          prompt,
-          model: selectedModel,
-          ...(selectedModel === "gemini-3-pro-image-preview" && { quality: selectedQuality }),
-          aspectRatio: selectedAspectRatio,
-        }),
+        body: JSON.stringify(maskedInput
+          ? { ...maskedInput, prompt, model: HARD_MASK_MODEL }
+          : { image: imageEdit.imageUrl, prompt, model: selectedModel, quality: selectedQuality, aspectRatio: selectedAspectRatio }),
       });
 
       const data = await response.json();
@@ -398,17 +385,16 @@ export default function EnhancedExcalidrawCanvas({
         }, 100);
 
         // Close dialog
-        setShowIterateDialog(false);
-        setIterateImageId(null);
+        setImageEdit(null);
       } else {
         throw new Error(data.message || 'Iteration failed');
       }
-    } catch (error: any) {
-      alert(`Iteration failed: ${error.message}`);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Iteration failed");
     } finally {
       setIsIterating(false);
     }
-  }, [iterateImageId, selectedModel, selectedQuality, selectedAspectRatio]);
+  }, [imageEdit, selectedModel, selectedQuality, selectedAspectRatio]);
 
   // Helper function to check if an image is inside a frame
   const getImageFrameType = useCallback((imageEl: any, elements: any[]): 'environment' | 'product' | null => {
@@ -600,7 +586,7 @@ export default function EnhancedExcalidrawCanvas({
         body: JSON.stringify({
           prompt,
           model: selectedModel,
-          ...(selectedModel === "gemini-3-pro-image-preview" && { quality: selectedQuality }),
+          quality: selectedQuality,
           aspectRatio: selectedAspectRatio,
         }),
       });
@@ -730,7 +716,7 @@ export default function EnhancedExcalidrawCanvas({
 
   // Custom top-right UI with icon buttons
   const renderTopRightUI = useCallback(() => {
-    const isProModel = selectedModel === 'gemini-3-pro-image-preview';
+    const activeModel = imageModelFor(selectedModel) ?? IMAGE_MODELS[0];
     const hasModelSelected = selectedModel !== '';
 
     return (
@@ -750,32 +736,26 @@ export default function EnhancedExcalidrawCanvas({
           }}
           title="AI Model"
         >
-          <option value="">Choose model...</option>
-          <option value="gemini-3.1-flash-image-preview">Gemini 3.1 Flash</option>
-          <option value="gemini-3-pro-image-preview">Gemini 3 Pro</option>
+          {IMAGE_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
         </select>
 
-        {/* Quality Selector (only for Pro model) */}
+        {/* Image size selector */}
         <select
           value={selectedQuality}
           onChange={(e) => onQualityChange(e.target.value)}
-          disabled={!isProModel}
           style={{
             padding: '0.5rem',
             border: '1px solid #e5e7eb',
             borderRadius: '0.375rem',
             fontSize: '14px',
             fontWeight: '500',
-            backgroundColor: !isProModel ? '#f3f4f6' : 'white',
-            cursor: !isProModel ? 'not-allowed' : 'pointer',
-            opacity: !isProModel ? 0.6 : 1,
+            backgroundColor: 'white',
+            cursor: 'pointer',
           }}
-          title={!isProModel ? "Quality selection only available for Pro model" : "Image Quality"}
+          title="Image size"
         >
-          <option value="">Choose quality...</option>
-          <option value="1K">1K (1024px)</option>
-          <option value="2K">2K (2048px)</option>
-          <option value="4K">4K (4096px)</option>
+          <option value="">Model default</option>
+          {activeModel.sizes.map((size) => <option key={size} value={size}>{size}</option>)}
         </select>
 
         {/* Aspect Ratio Selector */}
@@ -796,16 +776,7 @@ export default function EnhancedExcalidrawCanvas({
           title="Aspect Ratio"
         >
           <option value="">Choose aspect ratio...</option>
-          <option value="1:1">1:1 (Square)</option>
-          <option value="2:3">2:3 (Portrait)</option>
-          <option value="3:2">3:2 (Landscape)</option>
-          <option value="3:4">3:4 (Portrait)</option>
-          <option value="4:3">4:3 (Landscape)</option>
-          <option value="4:5">4:5 (Portrait)</option>
-          <option value="5:4">5:4 (Landscape)</option>
-          <option value="9:16">9:16 (Vertical)</option>
-          <option value="16:9">16:9 (Widescreen)</option>
-          <option value="21:9">21:9 (Ultrawide)</option>
+          {IMAGE_ASPECT_RATIOS.map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}
         </select>
 
         {/* Generate Image Button (Sparkles Icon) */}
@@ -959,27 +930,36 @@ export default function EnhancedExcalidrawCanvas({
             Save to Disk
           </button>
           <button
-            onClick={() => {
-              setIterateImageId(selectedImageElement.id);
-              setShowIterateDialog(true);
-            }}
+            onClick={() => openImageEdit(false)}
             className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors font-medium text-sm"
           >
             Improve Image
           </button>
+          <button
+            type="button"
+            onClick={() => openImageEdit(true)}
+            className="px-4 py-2 bg-purple-50 text-purple-700 rounded-lg hover:bg-purple-100 transition-colors font-medium text-sm"
+          >
+            Masked edit
+          </button>
         </div>
       )}
 
-      {/* Iterate Prompt Dialog */}
-      <IteratePromptDialog
-        isOpen={showIterateDialog}
-        onSubmit={handleIterateSubmit}
-        onClose={() => {
-          setShowIterateDialog(false);
-          setIterateImageId(null);
-        }}
-        isGenerating={isIterating}
-      />
+      {imageEdit?.masked ? (
+        <MaskedEditDialog
+          sourceUrl={imageEdit.imageUrl}
+          onSubmit={handleIterateSubmit}
+          onClose={() => setImageEdit(null)}
+          isGenerating={isIterating}
+        />
+      ) : (
+        <IteratePromptDialog
+          isOpen={Boolean(imageEdit)}
+          onSubmit={handleIterateSubmit}
+          onClose={() => setImageEdit(null)}
+          isGenerating={isIterating}
+        />
+      )}
 
       {/* Create Asset Dialog */}
       {showCreateAssetDialog && (

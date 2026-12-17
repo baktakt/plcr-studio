@@ -1,35 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI } from "@google/genai";
+import {
+  generateGeminiImage,
+  imageErrorResponse,
+  ImageRequestError,
+  requireGeminiKey,
+  resolveImageSettings,
+  enhanceImagePrompt,
+} from "@/lib/geminiImages";
 
 export async function POST(request: NextRequest) {
   try {
     const { prompt, model, quality, aspectRatio } = await request.json();
+    if (typeof prompt !== "string" || !prompt.trim()) throw new ImageRequestError("Missing prompt");
 
-    if (!prompt) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "Missing prompt",
-        },
-        { status: 400 }
-      );
-    }
-
-    // Check for API key
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "GEMINI_API_KEY not configured",
-        },
-        { status: 500 }
-      );
-    }
-
-    // Step 1: Use Gemini text model to enhance the prompt for photorealism
-    const ai = new GoogleGenAI({ apiKey });
-
+    const apiKey = requireGeminiKey();
+    const settings = resolveImageSettings({ model, quality, aspectRatio });
     const promptEnhancementRequest = `You are an expert photographer and prompt engineer specializing in creating ultra-realistic, photorealistic image generation prompts.
 
 The user wants to generate an environment/scene image and provided this basic description:
@@ -59,89 +44,10 @@ Example of a good photorealistic prompt:
 
 Now create an enhanced photorealistic prompt based on the user's description:`;
 
-    const enhancementResponse = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [{ text: promptEnhancementRequest }],
-    });
-
-    const enhancedPrompt = enhancementResponse.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || prompt;
-
-    // Step 2: Generate the image using the enhanced prompt
-    const modelToUse = model || "gemini-3.1-flash-image-preview";
-
-    // Build config with image settings
-    const config: any = {
-      responseModalities: ["Image"],
-    };
-
-    // Add image_config if quality or aspectRatio is provided
-    // Note: aspectRatio is not supported by gemini-3-pro-image-preview
-    const supportsAspectRatio = modelToUse !== "gemini-3-pro-image-preview";
-    if (quality || (aspectRatio && supportsAspectRatio)) {
-      config.imageConfig = {};
-      if (quality) {
-        config.imageConfig.imageSize = quality;
-      }
-      if (aspectRatio && supportsAspectRatio) {
-        config.imageConfig.aspectRatio = aspectRatio;
-      }
-    }
-
-    // Generate the environment image
-    const response = await ai.models.generateContent({
-      model: modelToUse,
-      contents: [{ text: enhancedPrompt }],
-      config,
-    });
-
-    // Extract the generated image
-    if (!response.candidates || response.candidates.length === 0) {
-      throw new Error("No image generated from API");
-    }
-
-    const candidate = response.candidates[0];
-
-    // Check for errors
-    if ((candidate.finishReason as string) === "IMAGE_OTHER" || !candidate.content || !candidate.content.parts) {
-      const errorMessage = (candidate as any).finishMessage || "Could not generate environment image";
-      return NextResponse.json(
-        {
-          status: "error",
-          message: errorMessage,
-        },
-        { status: 400 }
-      );
-    }
-
-    // Find the image in the response
-    let imageData: string | null = null;
-    for (const part of candidate.content.parts) {
-      if (part.inlineData) {
-        imageData = `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
-        break;
-      }
-    }
-
-    if (!imageData) {
-      throw new Error("No image data in response");
-    }
-
-    return NextResponse.json(
-      {
-        status: "success",
-        imageUrl: imageData,
-        enhancedPrompt, // Return the enhanced prompt so user can see it
-      },
-      { status: 200 }
-    );
+    const enhancedPrompt = await enhanceImagePrompt(apiKey, promptEnhancementRequest, prompt);
+    const imageUrl = await generateGeminiImage({ apiKey, prompt: enhancedPrompt, settings });
+    return NextResponse.json({ status: "success", imageUrl, enhancedPrompt });
   } catch (error) {
-    console.error("Error generating environment:", error);
-    return NextResponse.json(
-      {
-        status: "error",
-        message: error instanceof Error ? error.message : "Unknown error",
-      },
-      { status: 500 }
-    );
+    return imageErrorResponse(error);
   }
 }

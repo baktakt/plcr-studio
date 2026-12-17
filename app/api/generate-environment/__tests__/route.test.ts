@@ -1,18 +1,18 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { POST } from '../route';
 import { NextRequest } from 'next/server';
 
 // Create mock function for generateContent
 const mockGenerateContent = vi.fn();
+const mockFetch = vi.fn<typeof fetch>();
 
 // Mock Google GenAI
 vi.mock('@google/genai', () => {
   return {
-    GoogleGenAI: vi.fn(function(this: any) {
-      this.models = {
-        generateContent: mockGenerateContent,
-      };
-    }),
+    Modality: { IMAGE: 'IMAGE' },
+    GoogleGenAI: class {
+      models = { generateContent: mockGenerateContent };
+    },
   };
 });
 
@@ -20,7 +20,20 @@ describe('/api/generate-environment', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGenerateContent.mockReset();
-    process.env.GEMINI_API_KEY = 'test-api-key';
+    vi.stubEnv('GEMINI_API_KEY', 'test-api-key');
+    vi.stubGlobal('fetch', mockFetch);
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue(Response.json({
+      steps: [{
+        type: 'model_output',
+        content: [{ type: 'image', mime_type: 'image/png', data: 'base64encodedimagedata' }],
+      }],
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
   });
 
   describe('Request Validation', () => {
@@ -70,13 +83,13 @@ describe('/api/generate-environment', () => {
 
       await POST(request);
 
-      // Check that the image generation call used the default model
-      expect(mockGenerateContent).toHaveBeenCalledTimes(2); // Once for enhancement, once for image
-      const imageGenerationCall = mockGenerateContent.mock.calls[1][0];
-      expect(imageGenerationCall.model).toBe('gemini-3.1-flash-image-preview');
+      expect(mockGenerateContent).toHaveBeenCalledOnce();
+      expect(mockGenerateContent.mock.calls[0][0].model).toBe('gemini-3.5-flash-lite');
+      const payload = JSON.parse(String(mockFetch.mock.calls[0][1]?.body));
+      expect(payload.model).toBe('gemini-nano-banana-3');
     });
 
-    it('should use custom model when specified', async () => {
+    it('should upgrade the previous Pro model ID to the supported model', async () => {
       mockGenerateContent.mockResolvedValue({
         candidates: [{
           content: { parts: [{ text: 'Enhanced prompt' }] },
@@ -94,7 +107,7 @@ describe('/api/generate-environment', () => {
       await POST(request);
 
       const imageGenerationCall = mockGenerateContent.mock.calls[1][0];
-      expect(imageGenerationCall.model).toBe('gemini-3-pro-image-preview');
+      expect(imageGenerationCall.model).toBe('gemini-3-pro-image');
     });
 
     it('should include imageConfig when quality and aspectRatio are provided', async () => {
@@ -108,6 +121,7 @@ describe('/api/generate-environment', () => {
         method: 'POST',
         body: JSON.stringify({
           prompt: 'test room',
+          model: 'gemini-3.1-flash-image',
           quality: '2K',
           aspectRatio: '16:9',
         }),
@@ -122,7 +136,7 @@ describe('/api/generate-environment', () => {
       });
     });
 
-    it('should not include aspectRatio in imageConfig when using gemini-3-pro-image-preview', async () => {
+    it('should honor aspect ratio with the supported Pro model', async () => {
       mockGenerateContent.mockResolvedValue({
         candidates: [{
           content: { parts: [{ text: 'Enhanced prompt' }] },
@@ -144,8 +158,8 @@ describe('/api/generate-environment', () => {
       const imageGenerationCall = mockGenerateContent.mock.calls[1][0];
       expect(imageGenerationCall.config.imageConfig).toEqual({
         imageSize: '2K',
+        aspectRatio: '16:9',
       });
-      expect(imageGenerationCall.config.imageConfig?.aspectRatio).toBeUndefined();
     });
   });
 
@@ -221,7 +235,7 @@ describe('/api/generate-environment', () => {
 
       const request = new NextRequest('http://localhost:3000/api/generate-environment', {
         method: 'POST',
-        body: JSON.stringify({ prompt: 'test room' }),
+        body: JSON.stringify({ prompt: 'test room', model: 'gemini-3.1-flash-image' }),
       });
 
       const response = await POST(request);

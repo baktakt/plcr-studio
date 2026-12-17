@@ -1,69 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI } from "@google/genai";
-
-// Helper function to extract base64 data from data URL
-function extractBase64Data(dataUrl: string): { mimeType: string; data: string } {
-  const matches = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-  if (!matches) {
-    throw new Error("Invalid data URL format");
-  }
-  return {
-    mimeType: matches[1],
-    data: matches[2],
-  };
-}
+import {
+  generateGeminiImage,
+  imageErrorResponse,
+  ImageRequestError,
+  requireGeminiKey,
+  resolveImageSettings,
+  parseImageDataUrl,
+} from "@/lib/geminiImages";
 
 export async function POST(request: NextRequest) {
   try {
     const { sketchImage, environmentImage, productImages, prompt, isFirstIteration, model, quality, aspectRatio } = await request.json();
-
-    if (!sketchImage || !environmentImage || !prompt) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "Missing required parameters (sketchImage, environmentImage, or prompt)",
-        },
-        { status: 400 }
-      );
+    if (!sketchImage || !environmentImage || typeof prompt !== "string" || !prompt.trim()) {
+      throw new ImageRequestError("Missing required parameters (sketchImage, environmentImage, or prompt)");
     }
 
-    // Check for API key
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "GEMINI_API_KEY not configured",
-        },
-        { status: 500 }
-      );
-    }
+    const apiKey = requireGeminiKey();
+    const settings = resolveImageSettings({ model, quality, aspectRatio });
+    const references = isFirstIteration && Array.isArray(productImages) ? productImages : [];
+    const images = [sketchImage, environmentImage, ...references].map(parseImageDataUrl);
+    const productCount = references.length;
+    const hasProductImages = productCount > 0;
+    const productImageLabels = references.map((_, index) =>
+      `Image ${String.fromCharCode(67 + index)} = Product reference (angle ${index + 1})`,
+    ).join("\n");
 
-    // Initialize the Gemini API client
-    const ai = new GoogleGenAI({ apiKey });
-    const modelToUse = model || "gemini-3.1-flash-image-preview";
-
-    // Extract base64 data from all images
-    const sketchData = extractBase64Data(sketchImage);
-    const environmentData = extractBase64Data(environmentImage);
-
-    // Handle product images array
-    const hasProductImages = isFirstIteration && productImages && productImages.length > 0;
-    const productCount = hasProductImages ? productImages.length : 0;
-
-    // Build product image labels dynamically
-    let productImageLabels = '';
-    if (hasProductImages) {
-      if (productCount === 1) {
-        productImageLabels = 'Image C = Product to insert';
-      } else {
-        productImageLabels = productImages.map((_img: string, i: number) =>
-          `Image ${String.fromCharCode(67 + i)} = Product reference (angle ${i + 1})`
-        ).join('\n');
-      }
-    }
-
-    // Build the content prompt with explicit image labeling
     const contentPrompt = `Image A = Sketch with annotations (arrows, circles, text showing placement)
 Image B = Environment (BASE IMAGE - edit this one)
 ${productImageLabels}
@@ -83,122 +44,9 @@ ${productCount > 1 ? '8. Use all product reference images to understand the comp
 
 User Instructions: ${prompt}`;
 
-    // Build the contents array - new API format
-    const contents: any[] = [];
-
-    // Add system instruction as first message
-    contents.push({
-      text: "You must output a SINGLE FINAL IMAGE ONLY. Never create collages, side-by-side comparisons, or multi-panel outputs. Always remove all annotations (arrows, circles, text) from the final result.",
-    });
-
-    // Add sketch image first (for composition guidance)
-    contents.push({
-      inlineData: {
-        mimeType: sketchData.mimeType,
-        data: sketchData.data,
-      },
-    });
-
-    // Add high-res environment image (for final quality)
-    contents.push({
-      inlineData: {
-        mimeType: environmentData.mimeType,
-        data: environmentData.data,
-      },
-    });
-
-    // If first iteration, include ALL product images
-    if (hasProductImages) {
-      productImages.forEach((productImage: string) => {
-        const productImageData = extractBase64Data(productImage);
-        contents.push({
-          inlineData: {
-            mimeType: productImageData.mimeType,
-            data: productImageData.data,
-          },
-        });
-      });
-    }
-
-    // Add the text prompt last
-    contents.push({ text: contentPrompt });
-
-    // Build config with image settings
-    const config: any = {
-      responseModalities: ["Image"],
-    };
-
-    // Add image_config if quality or aspectRatio is provided
-    // Note: aspectRatio is not supported by gemini-3-pro-image-preview
-    const supportsAspectRatio = modelToUse !== "gemini-3-pro-image-preview";
-    if (quality || (aspectRatio && supportsAspectRatio)) {
-      config.imageConfig = {};
-      if (quality) {
-        config.imageConfig.imageSize = quality;
-      }
-      if (aspectRatio && supportsAspectRatio) {
-        config.imageConfig.aspectRatio = aspectRatio;
-      }
-    }
-
-    // Generate the image with new API structure
-    const response = await ai.models.generateContent({
-      model: modelToUse,
-      contents,
-      config,
-    });
-
-    // Extract the generated image
-    if (!response.candidates || response.candidates.length === 0) {
-      throw new Error("No image generated from API");
-    }
-
-    const candidate = response.candidates[0];
-
-    // Check for errors
-    if (
-      (candidate.finishReason as string) === "IMAGE_OTHER" ||
-      !candidate.content ||
-      !candidate.content.parts
-    ) {
-      const errorMessage = (candidate as any).finishMessage || "Could not generate image";
-      return NextResponse.json(
-        {
-          status: "error",
-          message: errorMessage,
-        },
-        { status: 400 }
-      );
-    }
-
-    // Find the image in the response
-    let generatedImageData: string | null = null;
-    for (const part of candidate.content.parts) {
-      if (part.inlineData) {
-        generatedImageData = `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
-        break;
-      }
-    }
-
-    if (!generatedImageData) {
-      throw new Error("No image data in response");
-    }
-
-    return NextResponse.json(
-      {
-        status: "success",
-        generatedImage: generatedImageData,
-      },
-      { status: 200 }
-    );
+    const generatedImage = await generateGeminiImage({ apiKey, prompt: contentPrompt, settings, images });
+    return NextResponse.json({ status: "success", generatedImage });
   } catch (error) {
-    console.error("Error in iteration:", error);
-    return NextResponse.json(
-      {
-        status: "error",
-        message: error instanceof Error ? error.message : "Unknown error",
-      },
-      { status: 500 }
-    );
+    return imageErrorResponse(error);
   }
 }
