@@ -5,7 +5,7 @@
 [![Next.js](https://img.shields.io/badge/Next.js-16.1-black?logo=next.js)](https://nextjs.org/)
 [![React](https://img.shields.io/badge/React-19-blue?logo=react)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue?logo=typescript)](https://www.typescriptlang.org/)
-[![Gemini AI](https://img.shields.io/badge/Gemini-2.5%20Flash%20%7C%203%20Pro-orange)](https://ai.google.dev/)
+[![Gemini AI](https://img.shields.io/badge/Nano%20Banana%203-orange)](https://ai.google.dev/)
 
 ## 🎯 Overview
 
@@ -26,9 +26,7 @@ Perfect for:
 - **Frame-Based Organization**: Separate frames for environment, products, and assets
 
 ### 🤖 **AI-Powered Generation**
-- **Dual Model Support**:
-  - **Gemini 2.5 Flash**: Fast generation at 1024px resolution
-  - **Gemini 3.1 Pro**: Professional quality with 1K, 2K, and 4K output
+- **Image models:** Nano Banana 3, Gemini 3.1 Flash Image, and Gemini 3 Pro Image
 - **Multiple Aspect Ratios**: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9
 - **Smart Prompting**: AI enhances environment generation prompts for photorealism
 - **Multi-Reference Support**: Use multiple product images for better understanding of the object
@@ -36,7 +34,7 @@ Perfect for:
 ### 🔄 **Iterative Workflow**
 - **Generate Environments**: Create photorealistic scenes from text descriptions
 - **Compose Products**: Place products with precision using visual annotations
-- **Iterate on Results**: Refine individual images with text prompts
+- **Iterate on Results**: Refine individual images with text prompts or a hard mask
 - **Create Assets**: Generate standalone objects for later use
 
 ### 💾 **Export & Save**
@@ -49,7 +47,7 @@ Perfect for:
 
 ### Prerequisites
 
-- **Node.js** 18.0 or higher
+- **Node.js** 20.9 or higher
 - **npm** or **yarn** package manager
 - **Google Gemini API Key** ([Get one here](https://ai.google.dev/))
 
@@ -97,13 +95,11 @@ Perfect for:
 
 ### Step 1: Select Your AI Model
 
-Choose between:
-- **Gemini 2.5 Flash** - Fast generation, 1024px output
-- **Gemini 3.1 Pro** - Professional quality with quality options (1K/2K/4K)
+**Nano Banana 3** is the default. Choose **Gemini 3.1 Flash Image** or **Gemini 3 Pro Image** from the same dropdown.
 
 ### Step 2: Configure Generation Settings
 
-- **Quality** (Pro model only): Choose 1K, 2K, or 4K output
+- **Image size** supports 1K, 2K, and 4K. Nano Banana 3 also offers 8K.
 - **Aspect Ratio**: Select from 10 different aspect ratios
 
 ### Step 3: Set Up Your Environment
@@ -143,9 +139,17 @@ Use Excalidraw's tools to show the AI where to place products:
 
 ### Step 7: Iterate & Refine
 
-- **Right-click any image** to access context menu
-- **"Iterate on Image"**: Refine an image with text prompts
-- **"Save to Disk"**: Export using Excalidraw's full export dialog
+- Select an image on the canvas to open the image actions.
+- **Improve Image** applies a text edit to the image.
+- **Save to Disk** downloads the selected image.
+
+#### Masked edits
+
+1. Select the image and choose **Masked edit**.
+2. Paint the area to edit. To keep a product fixed while changing its setting, choose **Area to protect** and paint over the product. You can also import a PNG mask matching the source or working image size. White marks the editable area and black protects the rest.
+3. Describe the change and choose **Generate masked edit**. The result appears as a new image on the canvas.
+
+Masked edits use Nano Banana 3. The editing copy fits within its 2K pixel budget, and each side must be at least 512 pixels. The server restores protected pixels from the editing copy before returning the PNG.
 
 ## 🏗️ Project Structure
 
@@ -154,8 +158,9 @@ plcr-studio/
 ├── app/
 │   ├── api/
 │   │   ├── generate-environment/  # Environment generation endpoint
-│   │   ├── iterate/               # Product composition endpoint
-│   │   └── iterate-image/         # Single image iteration endpoint
+│   │   ├── generate-combination/  # Product composition endpoint
+│   │   ├── generate-asset/        # Standalone asset generation endpoint
+│   │   └── generate-improvement/  # Text and masked image edits
 │   ├── globals.css                # Global styles
 │   ├── layout.tsx                 # Root layout
 │   └── page.tsx                   # Main page
@@ -163,7 +168,8 @@ plcr-studio/
 │   ├── CanvasWorkspace.tsx        # Main workspace orchestrator
 │   ├── EnhancedExcalidrawCanvas.tsx # Canvas with AI integration
 │   ├── InitialEnvironmentDialog.tsx # Environment setup dialog
-│   └── IteratePromptDialog.tsx    # Iteration prompt dialog
+│   ├── IteratePromptDialog.tsx    # Iteration prompt dialog
+│   └── MaskedEditDialog.tsx       # Paint or import a hard mask
 ├── hooks/
 │   ├── useGenerationManager.ts    # Generation workflow management
 │   └── useImageMetadata.ts        # Image tracking and classification
@@ -299,22 +305,15 @@ providers: [
 All API routes are server-side and located in `app/api/`:
 
 - **POST /api/generate-environment** - Generate photorealistic environments from text
-- **POST /api/iterate** - Compose products into environments with annotations
-- **POST /api/iterate-image** - Modify existing images with text prompts
+- **POST /api/generate-combination** places products into environments using annotations.
+- **POST /api/generate-improvement** edits an image with a prompt and an optional `mask` PNG data URL.
+- **POST /api/generate-asset** generates a standalone object.
 
 ### Model Configuration
 
-Models are configured in the UI dropdowns:
+The controls use the model list in `lib/imageModels.ts`. Nano Banana 3 (`gemini-nano-banana-3`) uses the Gemini Interactions API. Gemini 3.1 Flash Image (`gemini-3.1-flash-image`) and Gemini 3 Pro Image (`gemini-3-pro-image`) use GenerateContent. Environment and asset prompt enhancement uses `gemini-3.5-flash-lite`.
 
-- **Gemini 2.5 Flash** (`gemini-2.5-flash-image`)
-  - Fixed 1024px base resolution
-  - Quality dropdown disabled
-  - Fastest generation
-
-- **Gemini 3.1 Pro** (`gemini-3.1-pro-preview`)
-  - 1K, 2K, or 4K output
-  - Quality dropdown enabled
-  - Professional asset production
+See the [Gemini hard-mask editing documentation](https://aistudio.google.com/docs/image-generation#hard-mask-editing) for the provider's mask format and image limits.
 
 ## 🎨 How It Works
 

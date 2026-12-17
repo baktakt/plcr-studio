@@ -7,6 +7,7 @@ import UserMenu from "./UserMenu";
 import { useImageMetadata } from "@/hooks/useImageMetadata";
 import { useGenerationManager } from "@/hooks/useGenerationManager";
 import type { ImageMetadata } from "@/types/canvas";
+import { DEFAULT_IMAGE_MODEL, imageModelFor } from "@/lib/imageModels";
 
 export default function CanvasWorkspace() {
   // Environment setup state
@@ -24,9 +25,16 @@ export default function CanvasWorkspace() {
 
   // Generation state
   const [isGenerating, setIsGenerating] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [selectedModel, setSelectedModel] = useState<string>(DEFAULT_IMAGE_MODEL);
   const [selectedQuality, setSelectedQuality] = useState<string>("");
   const [selectedAspectRatio, setSelectedAspectRatio] = useState<string>("");
+
+  function changeModel(model: string) {
+    const choice = imageModelFor(model);
+    if (!choice) return;
+    setSelectedModel(choice.id);
+    setSelectedQuality((quality) => choice.sizes.some((size) => size === quality) ? quality : "");
+  }
 
   // Excalidraw API reference
   const [excalidrawAPI, setExcalidrawAPI] = useState<any>(null);
@@ -322,7 +330,7 @@ export default function CanvasWorkspace() {
         onEnvironmentReady={handleEnvironmentReady}
         onClose={() => setShowEnvironmentDialog(false)}
         selectedModel={selectedModel}
-        onModelChange={setSelectedModel}
+        onModelChange={changeModel}
         selectedQuality={selectedQuality}
         onQualityChange={setSelectedQuality}
         selectedAspectRatio={selectedAspectRatio}
@@ -345,7 +353,7 @@ export default function CanvasWorkspace() {
             canGenerateImage={canGenerate()}
             onExcalidrawAPIReady={setExcalidrawAPI}
             selectedModel={selectedModel}
-            onModelChange={setSelectedModel}
+            onModelChange={changeModel}
             selectedQuality={selectedQuality}
             onQualityChange={setSelectedQuality}
             selectedAspectRatio={selectedAspectRatio}

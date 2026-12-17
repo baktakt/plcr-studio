@@ -6,11 +6,10 @@ const mockGenerateContent = vi.fn();
 
 vi.mock('@google/genai', () => {
   return {
-    GoogleGenAI: vi.fn(function(this: any) {
-      this.models = {
-        generateContent: mockGenerateContent,
-      };
-    }),
+    Modality: { IMAGE: 'IMAGE' },
+    GoogleGenAI: class {
+      models = { generateContent: mockGenerateContent };
+    },
   };
 });
 
@@ -45,6 +44,7 @@ describe('/api/iterate-image', () => {
         method: 'POST',
         body: JSON.stringify({
           image: mockImage,
+          model: 'gemini-3.1-flash-image',
           prompt: 'Make it brighter',
         }),
       });
@@ -78,6 +78,7 @@ describe('/api/iterate-image', () => {
         method: 'POST',
         body: JSON.stringify({
           image: mockImage,
+          model: 'gemini-3.1-flash-image',
           prompt: 'Add more contrast',
         }),
       });
@@ -99,6 +100,7 @@ describe('/api/iterate-image', () => {
         method: 'POST',
         body: JSON.stringify({
           image: mockImage,
+          model: 'gemini-3.1-flash-image',
           prompt: 'Make it brighter',
         }),
       });

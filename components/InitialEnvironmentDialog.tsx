@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { DEFAULT_IMAGE_MODEL, IMAGE_ASPECT_RATIOS, IMAGE_MODELS, imageModelFor } from "@/lib/imageModels";
 
 interface InitialEnvironmentDialogProps {
   isOpen: boolean;
@@ -18,7 +19,7 @@ export default function InitialEnvironmentDialog({
   isOpen,
   onEnvironmentReady,
   onClose,
-  selectedModel = "",
+  selectedModel = DEFAULT_IMAGE_MODEL,
   onModelChange,
   selectedQuality = "",
   onQualityChange,
@@ -32,6 +33,8 @@ export default function InitialEnvironmentDialog({
   const [showEnhancedPrompt, setShowEnhancedPrompt] = useState(false);
 
   if (!isOpen) return null;
+
+  const activeModel = imageModelFor(selectedModel) ?? IMAGE_MODELS[0];
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -66,8 +69,8 @@ export default function InitialEnvironmentDialog({
         body: JSON.stringify({
           prompt,
           model: selectedModel,
-          ...(selectedModel === "gemini-3-pro-image-preview" && { quality: selectedQuality }),
-          ...(selectedModel !== "gemini-3-pro-image-preview" && { aspectRatio: selectedAspectRatio }),
+          quality: selectedQuality,
+          aspectRatio: selectedAspectRatio,
         }),
       });
 
@@ -149,27 +152,22 @@ export default function InitialEnvironmentDialog({
                   onChange={(e) => onModelChange(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg font-medium text-sm text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                 >
-                  <option value="">Choose model...</option>
-                  <option value="gemini-3.1-flash-image-preview">Gemini 3.1 Flash</option>
-                  <option value="gemini-3-pro-image-preview">Gemini 3 Pro</option>
+                  {IMAGE_MODELS.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
                 </select>
               </div>
 
               {onQualityChange && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Image Quality {selectedModel !== "gemini-3-pro-image-preview" && "(Pro only)"}
+                    Image size
                   </label>
                   <select
                     value={selectedQuality}
                     onChange={(e) => onQualityChange(e.target.value)}
-                    disabled={selectedModel !== "gemini-3-pro-image-preview"}
                     className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg font-medium text-sm text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100 disabled:cursor-not-allowed"
                   >
-                    <option value="">Choose quality...</option>
-                    <option value="1K">1K (1024px)</option>
-                    <option value="2K">2K (2048px)</option>
-                    <option value="4K">4K (4096px)</option>
+                    <option value="">Model default</option>
+                    {activeModel.sizes.map((size) => <option key={size} value={size}>{size}</option>)}
                   </select>
                 </div>
               )}
@@ -177,25 +175,15 @@ export default function InitialEnvironmentDialog({
               {onAspectRatioChange && (
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Aspect Ratio {selectedModel === "gemini-3-pro-image-preview" && "(Not available for Pro Preview)"}
+                    Aspect ratio
                   </label>
                   <select
                     value={selectedAspectRatio}
                     onChange={(e) => onAspectRatioChange(e.target.value)}
-                    disabled={!selectedModel || selectedModel === "gemini-3-pro-image-preview"}
                     className="w-full px-3 py-2 bg-white border border-gray-300 rounded-lg font-medium text-sm text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-100 disabled:cursor-not-allowed"
                   >
                     <option value="">Choose aspect ratio...</option>
-                    <option value="1:1">1:1 (Square)</option>
-                    <option value="2:3">2:3 (Portrait)</option>
-                    <option value="3:2">3:2 (Landscape)</option>
-                    <option value="3:4">3:4 (Portrait)</option>
-                    <option value="4:3">4:3 (Landscape)</option>
-                    <option value="4:5">4:5 (Portrait)</option>
-                    <option value="5:4">5:4 (Landscape)</option>
-                    <option value="9:16">9:16 (Vertical)</option>
-                    <option value="16:9">16:9 (Widescreen)</option>
-                    <option value="21:9">21:9 (Ultrawide)</option>
+                    {IMAGE_ASPECT_RATIOS.map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}
                   </select>
                 </div>
               )}

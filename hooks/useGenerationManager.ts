@@ -138,16 +138,15 @@ export function useGenerationManager({
         productImages.map(product => resizeImage(product.highResDataUrl, 2048))
       );
 
-      const modelToUse = model || "gemini-3.1-flash-image-preview";
       const payload = {
         sketchImage: sketchDataUrl,
         environmentImage: resizedEnvironmentUrl,
         productImages: resizedProductUrls,
         prompt: "Composite the product(s) into the environment scene, matching lighting, perspective, and shadows. Make it look photorealistic.",
         isFirstIteration: true,
-        model: modelToUse,
-        ...(model === "gemini-3-pro-image-preview" && quality && { quality }),
-        ...(modelToUse !== "gemini-3-pro-image-preview" && aspectRatio && { aspectRatio }),
+        model,
+        quality,
+        aspectRatio,
       };
 
       const response = await fetch('/api/generate-combination', {
