@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import {
   generateGeminiImage,
   imageErrorResponse,
   ImageRequestError,
   readJsonBody,
+  streamedJson,
   requireGeminiKey,
   resolveImageSettings,
   parseImageDataUrl,
@@ -61,7 +62,7 @@ export async function POST(request: NextRequest) {
         mask: prepared.mask,
       });
       const generatedImage = await restoreProtectedPixels(result, prepared);
-      return NextResponse.json({ status: "success", generatedImage });
+      return streamedJson({ status: "success", generatedImage });
     }
 
     const generatedImage = await generateGeminiImage({
@@ -70,7 +71,7 @@ export async function POST(request: NextRequest) {
       settings: resolveImageSettings({ model, quality, aspectRatio }),
       images: [source],
     });
-    return NextResponse.json({ status: "success", generatedImage });
+    return streamedJson({ status: "success", generatedImage });
   } catch (error) {
     return imageErrorResponse(error);
   }

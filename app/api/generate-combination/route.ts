@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import {
   generateGeminiImage,
   imageErrorResponse,
   ImageRequestError,
   readJsonBody,
+  streamedJson,
   requireGeminiKey,
   resolveImageSettings,
   parseImageDataUrl,
@@ -46,7 +47,7 @@ ${productCount > 1 ? '8. Use all product reference images to understand the comp
 User Instructions: ${prompt}`;
 
     const generatedImage = await generateGeminiImage({ apiKey, prompt: contentPrompt, settings, images });
-    return NextResponse.json({ status: "success", generatedImage });
+    return streamedJson({ status: "success", generatedImage });
   } catch (error) {
     return imageErrorResponse(error);
   }

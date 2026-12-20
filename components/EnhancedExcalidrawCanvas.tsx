@@ -7,7 +7,7 @@ import MaskedEditDialog, { type MaskedEditInput } from "./MaskedEditDialog";
 import { IMAGE_ASPECT_RATIOS, IMAGE_MODEL_LABEL, IMAGE_SIZES, isImageSize, type ImageSize } from "@/lib/imageModels";
 import { estimateImageCost, formatCost } from "@/lib/imagePricing";
 import GenerationSettingsSummary from "./GenerationSettingsSummary";
-import { fileId as hashFileId, readFileAsDataUrl, toJpegDataUrl } from "@/lib/clientImages";
+import { compositeMaskedEdit, fileId as hashFileId, readFileAsDataUrl, REQUEST_IMAGE_BUDGET, toJpegDataUrl } from "@/lib/clientImages";
 
 interface ImageCrop {
   x: number;
@@ -323,10 +323,16 @@ export default function EnhancedExcalidrawCanvas({
         body: JSON.stringify(maskedInput
           ? { ...maskedInput, prompt }
           // Unmasked edits don't need exact pixels; cap the size so the request stays small.
-          : { image: await toJpegDataUrl(imageEdit.imageUrl, 4096), prompt, quality: selectedQuality, aspectRatio: selectedAspectRatio }),
+          : { image: await toJpegDataUrl(imageEdit.imageUrl, 4096, 0.92, REQUEST_IMAGE_BUDGET), prompt, quality: selectedQuality, aspectRatio: selectedAspectRatio }),
       });
 
       const data = await response.json();
+
+      if (data.status === 'success' && data.generatedImage && maskedInput) {
+        // The model edited a copy of at most 2048² pixels; keep the full-size original
+        // everywhere outside the mask.
+        data.generatedImage = await compositeMaskedEdit(imageEdit.imageUrl, data.generatedImage, maskedInput.mask);
+      }
 
       if (data.status === 'success' && data.generatedImage) {
         // Add generated image to canvas
