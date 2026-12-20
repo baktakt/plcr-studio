@@ -100,7 +100,7 @@ Every image is generated with **Nano Banana 3**. The top bar sets the settings a
 - **Image size**: 1K, 2K (default), 4K or 8K.
 - **Aspect ratio**: Auto or one of 10 fixed ratios.
 
-Next to them is the estimated cost per image at Google's list price. Each dialog shows the settings it will use and its estimate, which also counts the input images. Masked edits always return a 2K image framed like the source.
+Next to them is the estimated cost per image at Google's list price. Each dialog shows the settings it will use and its estimate, which also counts the input images. Masked edits are generated at 2K and come back at the source image's full size: only the painted area changes.
 
 | Size | Estimated cost per image |
 |---|---|
@@ -164,7 +164,9 @@ Select the environment image and choose **Masked edit**. The images in the Produ
 
 Use this when the background must stay pixel-exact. Use the annotation flow (**Generate Image**) for changes that are not tied to one area.
 
-Masked edits use Nano Banana 3. The editing copy fits within its 2K pixel budget, and each side must be at least 512 pixels. The server restores protected pixels from the editing copy before returning the PNG.
+Masked edits use Nano Banana 3. The model edits a copy scaled to Gemini's 2K limit for masked edits: for an image with aspect ratio r, the width may be at most √(2048²·r) and the height at most √(2048²/r), each rounded down to a multiple of 16. Each side must be at least 512 pixels. The browser then scales the edit back up and takes from it only the painted area, so the rest of the result is the original image at its full size.
+
+Requests and responses stay within Vercel's 4.5 MB function limits: the browser sends images as JPEG sized to fit about 4 MB in total, and the API streams its responses, which Vercel does not cap.
 
 ## 🏗️ Project Structure
 

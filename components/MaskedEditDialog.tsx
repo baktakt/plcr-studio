@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent } from
 import { maskDimensionsSupported, maskWorkingSize } from "@/lib/maskDimensions";
 import { MASKED_EDIT_SIZE, MAX_PRODUCT_REFERENCES } from "@/lib/imageModels";
 import GenerationSettingsSummary from "./GenerationSettingsSummary";
-import { toJpegDataUrl } from "@/lib/clientImages";
+import { canvasToJpegDataUrl, REQUEST_IMAGE_BUDGET, toJpegDataUrl } from "@/lib/clientImages";
 
 export interface MaskedEditInput {
   image: string;
@@ -30,6 +30,8 @@ interface MaskedEditDialogProps {
 
 // Product photos keep enough detail for labels and logos without bloating the request.
 const REFERENCE_MAX_SIDE = 2048;
+// The base photo gets most of the request; product references share what is left.
+const BASE_IMAGE_BUDGET = 2_400_000;
 
 export default function MaskedEditDialog({
   sourceUrl,
@@ -228,13 +230,20 @@ export default function MaskedEditDialog({
     context.putImageData(selection, 0, 0);
     setError("");
 
+    // The browser puts the result back on the full-size original (compositeMaskedEdit), so
+    // the base only feeds the model and can be JPEG: a PNG photo alone would pass Vercel's
+    // 4.5 MB request limit.
+    const maskUrl = mask.toDataURL("image/png");
+    const imageUrl = canvasToJpegDataUrl(source, BASE_IMAGE_BUDGET);
+
     let productImages: string[] | undefined;
     if (placingProduct) {
       setIsPreparing(true);
       try {
-        productImages = await Promise.all(products
-          .filter((product) => selectedProducts.includes(product.id))
-          .map((product) => toJpegDataUrl(product.url, REFERENCE_MAX_SIDE)));
+        const chosen = products.filter((product) => selectedProducts.includes(product.id));
+        const perReference = Math.floor((REQUEST_IMAGE_BUDGET - imageUrl.length - maskUrl.length) / chosen.length);
+        productImages = await Promise.all(chosen
+          .map((product) => toJpegDataUrl(product.url, REFERENCE_MAX_SIDE, 0.92, perReference)));
       } catch {
         setError("Could not prepare the product images.");
         return;
@@ -244,8 +253,8 @@ export default function MaskedEditDialog({
     }
 
     onSubmit(prompt.trim(), {
-      image: source.toDataURL("image/png"),
-      mask: mask.toDataURL("image/png"),
+      image: imageUrl,
+      mask: maskUrl,
       ...(productImages ? { productImages } : {}),
     });
   }

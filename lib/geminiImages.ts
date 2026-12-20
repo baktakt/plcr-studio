@@ -15,6 +15,24 @@ export function imageErrorResponse(error: unknown) {
 }
 
 /**
+ * A success response, streamed: Vercel fails buffered function responses over 4.5 MB, and a
+ * 2K PNG or a 4K/8K image is bigger than that. Streamed responses have no size limit there.
+ */
+export function streamedJson(body: unknown) {
+  const bytes = new TextEncoder().encode(JSON.stringify(body));
+  const chunkSize = 1 << 20;
+  let offset = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(bytes.subarray(offset, offset + chunkSize));
+      offset += chunkSize;
+      if (offset >= bytes.length) controller.close();
+    },
+  });
+  return new Response(stream, { headers: { "Content-Type": "application/json" } });
+}
+
+/**
  * Parse a JSON request body. A body that does not parse is usually one Next.js cut off at
  * its size limit (`proxyClientMaxBodySize` in next.config.ts), so say that instead of
  * failing with a bare JSON syntax error.

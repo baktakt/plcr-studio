@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import {
   generateGeminiImage,
   imageErrorResponse,
   ImageRequestError,
   readJsonBody,
+  streamedJson,
   requireGeminiKey,
   resolveImageSettings,
   enhanceImagePrompt,
@@ -47,7 +48,7 @@ Now create an enhanced photorealistic prompt based on the user's description:`;
 
     const enhancedPrompt = await enhanceImagePrompt(apiKey, promptEnhancementRequest, prompt);
     const imageUrl = await generateGeminiImage({ apiKey, prompt: enhancedPrompt, settings });
-    return NextResponse.json({ status: "success", imageUrl, enhancedPrompt });
+    return streamedJson({ status: "success", imageUrl, enhancedPrompt });
   } catch (error) {
     return imageErrorResponse(error);
   }

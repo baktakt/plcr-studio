@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import type { ImageMetadata } from '@/types/canvas';
+import { REQUEST_IMAGE_BUDGET, toJpegDataUrl } from '@/lib/clientImages';
 
 interface UseGenerationManagerProps {
   excalidrawAPI: any;
@@ -133,10 +134,12 @@ export function useGenerationManager({
       sketchDataUrl = await resizeImage(sketchDataUrl, 1024);
 
       // Photos keep more JPEG quality than the sketch: label text and fine detail matter.
-      const resizedEnvironmentUrl = await resizeImage(environmentImage.highResDataUrl, 2048, 0.92);
+      // They share what is left of the request budget (Vercel rejects bodies over 4.5 MB).
+      const perPhoto = Math.floor((REQUEST_IMAGE_BUDGET - sketchDataUrl.length) / (productImages.length + 1));
+      const resizedEnvironmentUrl = await toJpegDataUrl(environmentImage.highResDataUrl, 2048, 0.92, perPhoto);
 
       const resizedProductUrls = await Promise.all(
-        productImages.map(product => resizeImage(product.highResDataUrl, 2048, 0.92))
+        productImages.map(product => toJpegDataUrl(product.highResDataUrl, 2048, 0.92, perPhoto))
       );
 
       const payload = {
